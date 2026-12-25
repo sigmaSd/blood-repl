@@ -34,4 +34,4 @@ cd web && wrangler deploy
 
 ## License
 
-The browser version contains Blood, which is [MIT licensed](web/site/license.txt) by Anomaly.
+[MIT](LICENSE). The browser version contains Blood, which is [MIT licensed](web/site/license.txt) by Anomaly.
