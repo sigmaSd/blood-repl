@@ -266,6 +266,7 @@ setInterval(() => {
 function start() {
   phase = "starting";
   since = performance.now();
+  state.textContent = doing = "Starting";
   const shared = new SharedArrayBuffer(MAILBOX_BYTES);
   box = mailbox(shared);
   worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
