@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the browser version into site/: Blood's compiler and this REPL as WebAssembly.
+# Builds the browser version into ui/dist/: Blood's compiler and this REPL as WebAssembly.
 # usage: build.sh [FOLDER]   FOLDER holds Blood's source, cloned there when missing. Needs about 9 GB of memory.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -18,8 +18,8 @@ cp "$here/serve/serve.blood" "$here/serve/package.blood" replweb/
 python3 - "$here" "$src/std" <<'PY'
 import gzip, hashlib, json, pathlib, subprocess, sys
 here, std = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
-data = here / "site/data"
-data.mkdir(exist_ok=True)
+data = here / "ui/public/data"
+data.mkdir(parents=True, exist_ok=True)
 for old in data.iterdir(): old.unlink()
 def leb(n):
     out = bytearray()
@@ -31,7 +31,7 @@ def unleb(b, i):
         n |= (b[i] & 127) << shift; shift += 7; i += 1
         if b[i - 1] < 128: return n, i
 def with_stack_pointer(b):
-    """Exports the stack pointer: Blood fixes a 1 MB stack, too small for its own compiler, and worker.js moves it."""
+    """Exports the stack pointer: Blood fixes a 1 MB stack, too small for its own compiler, and src/compiler.ts moves it."""
     i = 8
     while i < len(b):
         size, at = unleb(b, i + 1)
@@ -52,7 +52,7 @@ scratch = std.parent / ".blood"
 module, text, ready = scratch / "repl.wasm", scratch / "library.txt", scratch / "library.bin"
 module.write_bytes(wasm)
 text.write_bytes(library)
-subprocess.run(["node", here / "pack.mjs", module, text, ready], check=True)
+subprocess.run(["node", here / "tools/pack.ts", module, text, ready], check=True)
 PART = 20_000_000  # Cloudflare refuses files over 25 MiB
 manifest = {}
 for name, raw in ("wasm", wasm), ("std", ready.read_bytes()):
@@ -65,3 +65,7 @@ for name, raw in ("wasm", wasm), ("std", ready.read_bytes()):
     print(f"{name}: {len(raw) / 1e6:.1f} MB, {len(packed) / 1e6:.1f} MB compressed, {len(files)} file(s)")
 (data / "manifest.json").write_text(json.dumps(manifest))
 PY
+
+cd "$here"
+vp install
+vp build

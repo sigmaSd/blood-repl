@@ -1,6 +1,9 @@
-// The browser version is static files: `wrangler deploy` from this folder, after build.sh.
+// The browser version is static files, from ui/dist: `vp run deploy` in this folder, after build.sh.
 {
+  "$schema": "node_modules/wrangler/config-schema.json",
   "name": "blood-repl",
   "compatibility_date": "2026-10-01",
-  "assets": { "directory": "./site" }
+  "assets": { "directory": "ui/dist" },
+  // no usage statistics sent to Cloudflare by the wrangler CLI
+  "send_metrics": false,
 }

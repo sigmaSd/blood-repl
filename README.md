@@ -3,11 +3,11 @@
 A REPL for the [Blood](https://github.com/anomalyco/blood) language, written in Blood. It runs in a terminal, or in a
 browser with Blood's own compiler as WebAssembly.
 
-[![The browser version, click to try it](web/site/shots/web.png)](https://blood-repl.sigmasd.workers.dev)
+[![The browser version, click to try it](web/ui/public/shots/web.png)](https://blood-repl.sigmasd.workers.dev)
 
 **Try it:** https://blood-repl.sigmasd.workers.dev (the first visit downloads 40 MB)
 
-![The terminal version](web/site/shots/terminal.png)
+![The terminal version](web/ui/public/shots/terminal.png)
 
 ## Features
 
@@ -19,7 +19,7 @@ browser with Blood's own compiler as WebAssembly.
 
 ## Build
 
-Both need Blood 0.0.22. The terminal version:
+Both need Blood 0.0.22. The browser version also needs Node 24 and [Vite+](https://viteplus.dev). The terminal version:
 
 ```sh
 blood build repl.main -o blood-repl
@@ -29,9 +29,9 @@ The browser version compiles Blood's compiler, which takes a few minutes and abo
 
 ```sh
 web/build.sh
-cd web && wrangler deploy
+cd web && vp run deploy
 ```
 
 ## License
 
-[MIT](LICENSE). The browser version contains Blood, which is [MIT licensed](web/site/license.txt) by Anomaly.
+[MIT](LICENSE). The browser version contains Blood, which is [MIT licensed](web/ui/public/license.txt) by Anomaly.

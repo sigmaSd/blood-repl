@@ -1,0 +1,18 @@
+{
+  // Type-checking only (nothing is emitted): Vite bundles the page and its worker, Node runs the tools with types
+  // stripped. Hence erasable syntax only, and imports written with their .ts extension.
+  "compilerOptions": {
+    "target": "es2024",
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "lib": ["es2024", "dom", "dom.iterable", "dom.asynciterable"],
+    "types": ["node"],
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true
+  },
+  "include": ["src", "tests", "tools", "ui", "vite.config.ts"]
+}

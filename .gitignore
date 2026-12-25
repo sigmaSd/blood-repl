@@ -1,6 +1,8 @@
 /blood-repl
+/.blood/
 /web/blood-src/
 /web/repl.wasm
-/web/site/data/
-/web/.wrangler/
-/.blood/
+/web/ui/public/data/
+node_modules/
+dist/
+.wrangler/
