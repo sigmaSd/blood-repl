@@ -1,0 +1,6 @@
+/blood-repl
+/web/blood-src/
+/web/repl.wasm
+/web/site/data/
+/web/.wrangler/
+/.blood/

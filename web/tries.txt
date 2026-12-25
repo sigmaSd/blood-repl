@@ -1,0 +1,5 @@
+1u64 + 1
+---
+@derive(std.Json, Show) struct User { name: str, age: u64 = 18 }
+---
+std.json.decode<User>("{}")?

@@ -1,0 +1,62 @@
+/// The Blood compiler and this REPL behind a web page.
+namespace replweb;
+
+/// The page's side: bytes in, bytes out. `wait` blocks until there is a message.
+priv extern service Page {
+    /// Waits for the next message and answers its length.
+    fn wait() -> u32 = "web_wait"
+    /// Copies the message into `into`.
+    fn take(mut into: [u8]) = "web_take"
+    /// Sends an answer: 0 a `Reply`, 1 the library was refused, 3 ready or packed.
+    fn give(kind: u32, text: [u8]) = "web_give"
+}
+
+priv fn next_bytes() -> Vec<u8> needs { Page } {
+    let buf = Vec.filled<u8>(Page.wait().to_u64(), 0)
+    Page.take(mut buf)
+    buf
+}
+
+/// Run once, at build time. The message is the standard library, as `path\u{1}text\u{2}` repeated; a
+/// part with no path is a program to try, so that a visitor's first ones are quick. The answer is what
+/// `blood_web_serve` starts from.
+@export("blood_web_pack")
+pub fn pack() -> u32 {
+    provide { Page, std.sim.SimDisk } {
+        provide { std.sys.SimFs, std.sys.Process.Test } {
+            let files: Vec<(str, str)> = []
+            let tries: Vec<str> = []
+            for part in std.text.from_utf8_lossy(next_bytes().view_of()).split("\u{2}") {
+                if (try part.find("\u{1}")).ok() is .Some(at) {
+                    let text = part[at + 1..].clone()
+                    if at == 0 { tries.push(text) } else { files.push((part[..at].clone(), text)) }
+                }
+            }
+            try {
+                let l = blood.web.load(files)?
+                let s = repl.Session.new()
+                for src in tries { Page.give(0, std.bytes.of_str(repl.respond(mut l, mut s, src))) }
+                Page.give(3, blood.web.save(mut l)?)
+                0
+            } catch { blood.web.Refusal { text } => { Page.give(1, std.bytes.of_str(text)); 1 } }
+        }
+    }
+}
+
+/// Runs for as long as the page does. The first message is what `blood_web_pack` made; every later
+/// one is an input. An empty one ends it.
+@export("blood_web_serve")
+pub fn serve() -> u32 {
+    provide { Page, std.sim.SimDisk } {
+        provide { std.sys.SimFs, std.sys.Process.Test } {
+            let l = blood.web.restore(next_bytes()) catch { blood.web.Refusal { text } => { Page.give(1, std.bytes.of_str(text)); return 1 } }
+            let s = repl.Session.new()
+            Page.give(3, std.bytes.of_str(""))
+            loop {
+                let src = std.text.from_utf8_lossy(next_bytes().view_of())
+                if src == "" { return 0 }
+                Page.give(0, std.bytes.of_str(repl.respond(mut l, mut s, src)))
+            }
+        }
+    }
+}

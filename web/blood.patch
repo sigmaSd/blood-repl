@@ -1,0 +1,40 @@
+diff --git a/compiler/eval/interp.blood b/compiler/eval/interp.blood
+index 20c9b3a..fd2d4c8 100644
+--- a/compiler/eval/interp.blood
++++ b/compiler/eval/interp.blood
+@@ -2553,6 +2553,12 @@ priv fn eval_run_traced_seeded(m: compiler.BirModule, index: Vec<Option<u32>>, e
+     eval_run_loop(m, index, entry, args, mut h, o.hosts, mut cap, mut o.bc, mut o.clk, mut cov, mut deadline, fiber_seed)?
+ }
+ 
++/// Runs `m`'s entry as a program: thread ids and the runtime singletons answer.
++pub fn run_program(m: compiler.BirModule, mut h: Heap, budget: Budget) -> Val fails { Trap, Gap } {
++    let cap = TraceCapture {}
++    eval_run_traced_seeded(m, eval_callees(m), m.entry, [], mut h, EvalRun { budget, target_os: .Some(compiler.target_os_tag(compiler.LlvmTarget.X86_64Linux)) }, mut cap, FIBER_SEED)?.value
++}
++
+ /// A run on caller-kept `bc` and `clk` (whose const table outlives the run) and `deadline`.
+ priv fn eval_run_deadline<C: EvalDeadline>(m: compiler.BirModule, index: Vec<Option<u32>>, entry: u32, args: Vec<Val>, mut h: Heap, hosts: MetaHostTable, mut cap: TraceCapture, mut bc: ByteCode, mut clk: EvalClock, mut deadline: C) -> EvalAnswer fails { Trap, Gap } {
+     let cov = EdgeCoverage {}
+diff --git a/compiler/package.blood b/compiler/package.blood
+index 2761b3e..a9610ff 100644
+--- a/compiler/package.blood
++++ b/compiler/package.blood
+@@ -115,6 +115,7 @@ Package {
+         Batch { name: "diag-render", include: ["compiler/diag/*.blood"], exclude: ["compiler/*_tests.blood"] }
+         Batch { name: "lsp", include: ["compiler/lsp/*.blood"], exclude: ["compiler/*_tests.blood"] }
+         Batch { name: "drive", include: ["compiler/drive/*.blood"], exclude: ["compiler/drive/labels/*.blood", "compiler/*_tests.blood"] }
++        Batch { name: "web", include: ["compiler/web/*.blood"], exclude: ["compiler/*_tests.blood"] }
+         Batch { name: "rewrite-tests", marks: [.Test, .Leaf], include: ["compiler/rewrite/*_tests.blood"] }
+         Batch { name: "find-tests", marks: [.Test, .Leaf], include: ["compiler/find/*_tests.blood"] }
+         Batch { name: "resolve-group-tests", marks: [.Test, .Leaf], include: ["compiler/resolve/resolve_fixture_tests.blood"] }
+diff --git a/workspace.blood b/workspace.blood
+index 2c2c0b0..bbb6a9a 100644
+--- a/workspace.blood
++++ b/workspace.blood
+@@ -1,5 +1,5 @@
+ /// The packages a bare command sees. Each member holds a `package.blood`; `pkg/**` matches
+ /// recursively and `apps/*` matches one directory level. `std` stays first: the standard library loads before every other member.
+ Workspace {
+-    members: ["std", "compiler", "pkg/**", "docs", "apps/*", "bench/compress", "bench/everyday/etl", "bench/everyday/todobackend", "bench/everyday/webhook-hub", "bench/ui", "bench/wasm/resolver-probe"]
++    members: ["std", "compiler", "pkg/**", "docs", "apps/*", "bench/compress", "bench/everyday/etl", "bench/everyday/todobackend", "bench/everyday/webhook-hub", "bench/ui", "bench/wasm/resolver-probe", "repl", "replweb"]
+ }

@@ -1,0 +1,15 @@
+/// A REPL for Blood, written in Blood.
+Package {
+    name: "repl"
+    version: "0.1.0"
+    src: "src"
+    entry: "repl.main"
+    deps: [
+        Dep { name: "syntax", source: .Blood }
+        Dep { name: "fuzzy", source: .Blood }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+    grants: [Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }]
+}

@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Builds the browser version into site/: Blood's compiler and this REPL as WebAssembly.
+# usage: build.sh [FOLDER]   FOLDER holds Blood's source, cloned there when missing. Needs about 9 GB of memory.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+src=${1:-$here/blood-src}
+[ -d "$src" ] || git clone --depth 1 --branch v0.0.22 https://github.com/anomalyco/blood "$src"
+cd "$src"
+git apply --check "$here/blood.patch" 2>/dev/null && git apply "$here/blood.patch"
+
+mkdir -p compiler/web repl replweb
+cp "$here/compiler.blood" compiler/web/web.blood
+cp "$here"/../src/{source,session,command,menu,eval,engine}.blood "$here/serve/browser.blood" repl/
+cp "$here/serve/core.package.blood" repl/package.blood
+cp "$here/serve/serve.blood" "$here/serve/package.blood" replweb/
+[ -n "${SKIP_BLOOD:-}" ] || blood build replweb.serve --emit cdylib --target wasm32-unknown-unknown -o "$here/repl.wasm"
+
+python3 - "$here" "$src/std" <<'PY'
+import gzip, hashlib, json, pathlib, subprocess, sys
+here, std = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+data = here / "site/data"
+data.mkdir(exist_ok=True)
+for old in data.iterdir(): old.unlink()
+def leb(n):
+    out = bytearray()
+    while n > 127: out.append(n & 127 | 128); n >>= 7
+    return bytes(out + bytes([n]))
+def unleb(b, i):
+    n = shift = 0
+    while True:
+        n |= (b[i] & 127) << shift; shift += 7; i += 1
+        if b[i - 1] < 128: return n, i
+def with_stack_pointer(b):
+    """Exports the stack pointer: Blood fixes a 1 MB stack, too small for its own compiler, and worker.js moves it."""
+    i = 8
+    while i < len(b):
+        size, at = unleb(b, i + 1)
+        if b[i] == 7:
+            count, first = unleb(b, at)
+            name = b"__stack_pointer"
+            body = leb(count + 1) + b[first:at + size] + leb(len(name)) + name + b"\x03\x00"
+            return b[:i + 1] + leb(len(body)) + body + b[at + size:]
+        i = at + size
+    raise SystemExit("no export section")
+names = (here / "std.list").read_text().split()
+library = "\x02".join(f"{n}\x01{(std / n).read_text()}" for n in names).encode()
+# Programs to check now, so that a visitor's first ones are quick. Each new kind of code adds to the download.
+tries = (here / "tries.txt").read_text().split("\n---\n")
+library += "".join(f"\x02\x01{t}" for t in tries).encode()
+wasm = with_stack_pointer((here / "repl.wasm").read_bytes())
+scratch = std.parent / ".blood"
+module, text, ready = scratch / "repl.wasm", scratch / "library.txt", scratch / "library.bin"
+module.write_bytes(wasm)
+text.write_bytes(library)
+subprocess.run(["node", here / "pack.mjs", module, text, ready], check=True)
+PART = 20_000_000  # Cloudflare refuses files over 25 MiB
+manifest = {}
+for name, raw in ("wasm", wasm), ("std", ready.read_bytes()):
+    packed = gzip.compress(raw, 9, mtime=0)
+    digest = hashlib.sha256(raw).hexdigest()[:12]
+    parts = [packed[at:at + PART] for at in range(0, len(packed), PART)]
+    files = [f"{name}.{digest}.{i}.bin" for i in range(len(parts))]
+    for file, part in zip(files, parts): (data / file).write_bytes(part)
+    manifest[name] = {"files": files, "size": len(packed)}
+    print(f"{name}: {len(raw) / 1e6:.1f} MB, {len(packed) / 1e6:.1f} MB compressed, {len(files)} file(s)")
+(data / "manifest.json").write_text(json.dumps(manifest))
+PY

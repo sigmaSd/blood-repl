@@ -1,0 +1,30 @@
+/// Everything ever typed, in SQLite. The database engine is written in Blood too.
+namespace repl
+
+@derive(sql.Row, Eq, Show)
+pub struct Past { pub id: i64, pub source: str, pub ok: bool, pub ms: i64 }
+
+pub fn open_history() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY, source TEXT NOT NULL, ok INTEGER NOT NULL, ms INTEGER NOT NULL)")?
+}
+
+pub fn remember(source: str, ok: bool, ms: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO history(source, ok, ms) VALUES($source, $ok, $ms)".exec()?
+}
+
+/// The newest `limit` inputs, oldest first.
+pub fn recent(limit: i64) -> Vec<Past> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT id, source, ok, ms FROM history ORDER BY id DESC LIMIT $limit".query_as<Past>()?
+    rows.reverse()
+    rows
+}
+
+/// The inputs that fuzzily match `text`, best last so it sits by the prompt.
+pub fn search(text: str, limit: u64) -> Vec<Past> needs { sql.Db } fails { sql.Error } {
+    let rows = recent(5000)?
+    let lines = [r.source.clone() for r in rows]
+    let m = fuzzy.Matcher.new(.Smart)
+    let found = [rows[r.index].clone() for r in m.rank_lines(text, lines, limit, .Fuzzy)]
+    found.reverse()
+    found
+}

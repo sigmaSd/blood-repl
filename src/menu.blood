@@ -1,0 +1,79 @@
+/// `@derive(repl.Menu)`: a compile-time derive that turns an enum into a command menu.
+///
+/// The parser, the names and the `:help` table all come from the enum, so a command can't be
+/// missing from the help.
+namespace repl
+
+/// One row of `:help`.
+@derive(Eq, Show)
+pub struct MenuItem { pub name: str, pub args: str, pub help: str }
+
+/// What a variant says about itself: `@repl.Menu(args: "NAME", help: "...")`.
+pub struct MenuAttrs { pub args: str = "", pub help: str = "" }
+
+pub fn menu_item(name: str, args: str, help: str) -> MenuItem {
+    MenuItem { name: name.clone(), args: args.clone(), help: help.clone() }
+}
+
+@deriver(repl.derive_menu, attrs: repl.MenuAttrs, uses: [repl.menu_item, std.Option])
+pub trait Menu {
+    /// Every command, in the order the enum declares them.
+    fn menu() -> Vec<MenuItem>;
+    /// The command called `word`.
+    fn from_word(word: str) -> Option<Self>;
+}
+
+/// `ToWasm` as it is typed: `to-wasm`.
+priv fn kebab(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c >= 'A' && c <= 'Z' {
+            if i > 0 { out.push_byte('-') }
+            out.push_byte(c + 32)
+        } else {
+            out.push_byte(c)
+        }
+    }
+    out.to_str() ?? name.clone()
+}
+
+priv fn build_menu(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let .Enum { variants, .. } = std.meta.def_info(s, s.target).shape else {
+        fail std.meta.Refused { field: "", reason: "Menu expects an enum" }
+    }
+    let item = std.meta.declared_use(s, "repl.menu_item")?
+    let option = std.meta.declared_use(s, "std.Option")?
+    let target = s.target
+    let b = std.meta.builder(s)
+    let word = std.meta.param(mut b, 0)
+    let rows: Vec<std.meta.Expr> = []
+    let found = quote { $(option).None {} }
+    for v in variants {
+        if v.fields.len() > 0 {
+            fail std.meta.Refused { field: v.name.clone(), reason: "a Menu command has no fields" }
+        }
+        let help = std.meta.attr_str(v.attrs, "help", "")?
+        if help == "" {
+            fail std.meta.Refused { field: v.name.clone(), reason: "say what it does: @repl.Menu(help: \"...\")" }
+        }
+        let args = std.meta.attr_str(v.attrs, "args", "")?
+        let name = kebab(v.name)
+        rows.push(quote { $(item)($name, $args, $help) })
+        let value = std.meta.enum_unit(mut b, target, v.name)
+        found = quote { if $word == $name { $(option).Some { value: $value } } else { $found } }
+    }
+    let table = quote { [..$rows] }
+    std.meta.emit(b, [
+        std.meta.ImplFn { name: "menu", overflow: .Default, body: table },
+        std.meta.ImplFn { name: "from_word", overflow: .Default, body: found },
+    ])
+}
+
+/// Runs inside the compiler, once for each `@derive(repl.Menu)`.
+@budget(max_steps: 500000)
+pub fn derive_menu(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { build_menu(s)? } catch {
+        std.meta.Refused { field, reason } => .Refuse { field, reason },
+    }
+}

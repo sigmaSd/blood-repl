@@ -1,0 +1,61 @@
+/// What the REPL remembers, with undo. `session_tests.blood` model-checks this file.
+namespace repl
+
+/// One accepted input.
+@derive(Eq, Show, std.Json)
+pub struct Entry {
+    /// The definition's name, or empty for a step.
+    pub name: str
+    pub source: str
+}
+
+/// The history of a session: `now` is live, `past` is what `:undo` returns to.
+@derive(Eq, Show)
+pub struct Session {
+    priv past: Vec<Vec<Entry>>
+    priv now: Vec<Entry>
+    priv future: Vec<Vec<Entry>>
+}
+
+pub fn Session.new() -> Session { Session { past: [], now: [], future: [] } }
+
+/// The live entries, oldest first.
+pub fn Session.entries(s: Session) -> [Entry] { s.now }
+
+priv fn Session.become(mut s: Session, move next: Vec<Entry>) {
+    s.past.push(std.mem.replace(mut s.now, move next))
+    s.future.clear()
+}
+
+/// Adds `entry`. A definition takes the place of an earlier one with its name.
+pub fn Session.commit(mut s: Session, move entry: Entry) {
+    let next = s.now.clone()
+    if entry.name != "" {
+        for i in 0..next.len() {
+            if next[i].name == entry.name {
+                next[i] = move entry
+                s.become(move next)
+                return
+            }
+        }
+    }
+    next.push(move entry)
+    s.become(move next)
+}
+
+/// Drops everything, as one step `:undo` can take back.
+pub fn Session.reset(mut s: Session) { s.become([]) }
+
+/// Steps back once; false when there is nothing to undo.
+pub fn Session.undo(mut s: Session) -> bool {
+    let .Some(before) = (try s.past.pop()).ok() else { return false }
+    s.future.push(std.mem.replace(mut s.now, move before))
+    true
+}
+
+/// Steps forward again; false when nothing was undone.
+pub fn Session.redo(mut s: Session) -> bool {
+    let .Some(after) = (try s.future.pop()).ok() else { return false }
+    s.past.push(std.mem.replace(mut s.now, move after))
+    true
+}

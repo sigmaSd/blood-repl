@@ -1,0 +1,61 @@
+/// The `:commands`.
+namespace repl
+
+@derive(Copy, Eq, Show, repl.Menu)
+pub enum Command {
+    @repl.Menu(help: "show this list")
+    Help,
+    @repl.Menu(args: "EXPR", help: "the type of an expression, without running it")
+    Type,
+    @repl.Menu(args: "NAME", help: "signatures that match a name, such as std.Vec.push")
+    Sig,
+    @repl.Menu(args: "NAME", help: "a definition's documentation")
+    Docs,
+    @repl.Menu(args: "NAME", help: "a definition of yours with its derives written out")
+    Expand,
+    @repl.Menu(help: "run every test in this session")
+    Test,
+    @repl.Menu(help: "everything in this session")
+    List,
+    @repl.Menu(help: "take back the last input that changed the session")
+    Undo,
+    @repl.Menu(help: "bring back what :undo took")
+    Redo,
+    @repl.Menu(help: "start over (:undo works)")
+    Reset,
+    @repl.Menu(args: "[TEXT]", help: "search what you typed, in this and earlier sessions")
+    History,
+    @repl.Menu(args: "FILE", help: "write the session to a .blood file")
+    Save,
+    @repl.Menu(args: "FILE", help: "run a file's inputs in order")
+    Load,
+    @repl.Menu(args: "PACKAGE", help: "add one of Blood's packages, such as regex")
+    Add,
+    @repl.Menu(args: "FN", help: "compile the session to WebAssembly, exporting a function")
+    Wasm,
+    @repl.Menu(help: "leave (so does Ctrl-D)")
+    Quit,
+}
+
+/// Splits `type 1 + 2` into its command and the rest.
+pub fn parse_command(text: str) -> Result<(Command, str), str> {
+    let end = text.find(" ") ?? text.len()
+    let name = text[..end]
+    if repl.Menu.from_word<Command>(name) is .Some(c) { return .Ok((c, text[end..].trim())) }
+    // Not a command: suggest the nearest ones, or a unique prefix (`:q`).
+    let names = [m.name.clone() for m in repl.Menu.menu<Command>()]
+    let starts = [n.clone() for n in names if n.starts_with(name)]
+    if name != "" && starts.len() == 1 {
+        if repl.Menu.from_word<Command>(starts[0]) is .Some(c) { return .Ok((c, text[end..].trim())) }
+    }
+    let m = fuzzy.Matcher.new(.Smart)
+    let near = ""
+    let best: i64 = 0
+    for n in names {
+        if (m.score_only(name, n) ?? 0) > best {
+            best = m.score_only(name, n) ?? 0
+            near = n.clone()
+        }
+    }
+    if near == "" { .Err("no command :$name, see :help") } else { .Err("no command :$name, did you mean :$near?") }
+}

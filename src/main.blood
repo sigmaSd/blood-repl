@@ -1,0 +1,361 @@
+/// The program: arguments, the read-eval-print loop and the `:commands`.
+namespace repl
+
+/// Runs Blood code and files, or starts a session when given neither.
+@derive(cli.Command)
+@cli.Command(name: "blood-repl")
+pub struct Args {
+    @cli.Command(short: "e", help: "Run this input and exit (may be repeated)")
+    eval: Vec<str>
+    @cli.Command(help: "Never use colour")
+    no_color: bool
+    @cli.Command(positional: true, help: "Files whose inputs to run first")
+    files: Vec<str>
+}
+
+/// How this session talks: colour, and whether anyone is at the keyboard.
+@derive(Copy)
+pub struct Style { pub colour: bool, pub live: bool }
+
+priv fn Style.paint(s: Style, code: str, text: str) -> str {
+    if s.colour { "\u{1b}[${code}m$text\u{1b}[0m" } else { text.clone() }
+}
+
+priv fn Style.code(s: Style, text: str) -> str { if s.colour { highlight(text) } else { text.clone() } }
+
+priv fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if text == "" { return }
+    std.sys.Stdio.write_out(text)?
+    if !text.ends_with("\n") { std.sys.Stdio.write_out("\n")? }
+}
+
+/// `rest` on a line of its own, below what was printed.
+priv fn below(printed: str, rest: str) -> str {
+    if printed == "" || printed.ends_with("\n") { "$printed$rest" } else { "$printed\n$rest" }
+}
+
+/// `text` as Blood would write it.
+priv fn quoted(text: str) -> str {
+    let inner = text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t")
+    "\"$inner\""
+}
+
+/// Words an outcome for the terminal.
+pub fn render(o: Outcome, style: Style) -> str {
+    match o {
+        .Quiet(printed) => printed.clone(),
+        .Value { printed, text, type_name } => {
+            let of = style.paint("2", ": $type_name")
+            if type_name == "str" { return below(printed, "${style.code(quoted(text))} $of") }
+            below(printed, if text == "" { of } else { "${style.code(text)} $of" })
+        }
+        .Defined { name, again } => style.paint("2", "${if again { "replaced" } else { "defined" }} $name"),
+        .Tested { name, cases } => {
+            let count = if cases > 1 { " ($cases cases)" } else { "" }
+            "${style.paint("32", "pass")} $name$count"
+        }
+        .Refused(why) => "${style.paint("31", "error")} $why",
+        .Failed { printed, why } => below(printed, "${style.paint("31", "failed")} $why"),
+    }
+}
+
+/// Whether to go on after an input, and whether that input worked.
+@derive(Copy, Eq)
+priv enum Next { Good, Bad, Leave }
+
+/// Runs one input that is not a command and shows what it did.
+priv fn submit(mut s: Session, src: str, style: Style) -> bool
+    needs { Engine, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, sql.Db } fails { std.sys.IoError }
+{
+    let start = std.sys.Clock.now()
+    let outcome = evaluate(mut s, src) catch { EngineError { why } => .Refused(why) }
+    let ok = !(outcome is .Refused(_) | .Failed { .. })
+    if style.live {
+        let ms = ((std.sys.Clock.now() - start) / 1_000_000).to_i64()
+        // History is a convenience: a locked database doesn't stop the session.
+        let _ = try remember(src, ok, ms)
+    }
+    say(render(outcome, style))?
+    ok
+}
+
+/// Runs every input in `text`; false when one failed.
+priv fn submit_all(mut s: Session, text: str, style: Style) -> bool
+    needs { Engine, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, sql.Db, std.sys.Fs } fails { std.sys.IoError }
+{
+    let good = true
+    for src in split_inputs(text) {
+        match handle(mut s, src, style)? {
+            .Good => {}
+            .Bad => good = false,
+            .Leave => return good,
+        }
+    }
+    good
+}
+
+priv fn help(style: Style) -> str {
+    let out = ""
+    for m in repl.Menu.menu<Command>() {
+        let left = ":${m.name} ${m.args}"
+        while left.len() < 18 { left.push(" ") }
+        out.push("  ${style.paint("36", left)} ${m.help}\n")
+    }
+    out.push("Anything else is Blood: a definition, a `let`, a test or an expression. Tab completes.")
+    out
+}
+
+priv fn load_file(mut s: Session, path: str, style: Style) -> bool
+    needs { Engine, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, sql.Db, std.sys.Fs } fails { std.sys.IoError }
+{
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => {
+            say("${style.paint("31", "error")} can't read $path")?
+            return false
+        }
+    }
+    submit_all(mut s, text, style)?
+}
+
+/// Builds the session as WebAssembly with `name` exported, and answers what to say.
+priv fn to_wasm(s: Session, name: str) -> Result<str, str> needs { Engine, std.sys.Fs } fails { EngineError, std.sys.IoError } {
+    for e in s.entries() {
+        if e.name != name || name == "" { continue }
+        let exported = Entry { name: name.clone(), source: "@export(\"$name\")\n${e.source}" }
+        let path = std.path.join(std.path.resolve(".")?, "$name.wasm")
+        let (ok, said) = Engine.ask(.Wasm, definitions(s, exported), [
+            "build", "session.$name", "--emit", "cdylib", "--target", "wasm32-unknown-unknown", "-o", path.clone(),
+        ])?
+        if !ok { return .Err(said) }
+        return .Ok("wrote $name.wasm, ${std.sys.Fs.read(path)?.len()} bytes")
+    }
+    .Err("define a function called `$name` first")
+}
+
+/// The answer to a question about the session's code.
+priv fn ask(s: Session, args: [str]) -> Result<str, str> needs { Engine } fails { EngineError } {
+    let (ok, said) = Engine.ask(.Types, definitions(s, no_entry()), args)?
+    if ok { .Ok(said) } else { .Err(said) }
+}
+
+priv fn session_name(s: Session, name: str) -> str {
+    for e in s.entries() {
+        if e.name == name { return "session.$name" }
+    }
+    name.clone()
+}
+
+/// Adds a package to both scratch packages. Blood refuses one that wants access it wasn't given,
+/// and says which flags grant it.
+priv fn add_package(s: Session, text: str) -> Result<str, str> needs { Engine } fails { EngineError } {
+    let args: Vec<str> = ["pkg", "add"]
+    for a in text.split(" ") {
+        if a != "" { args.push(a.clone()) }
+    }
+    let lanes: [Lane; 2] = [.Types, .Run]
+    let last = ""
+    for lane in lanes {
+        let (ok, said) = Engine.ask(lane, definitions(s, no_entry()), args)?
+        if !ok || said.contains("approval required") { return .Err(said) }
+        last = said
+    }
+    .Ok(last)
+}
+
+priv fn command(mut s: Session, c: Command, arg: str, style: Style) -> Result<str, str>
+    needs { Engine, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, sql.Db, std.sys.Fs }
+    fails { EngineError, std.sys.IoError, sql.Error }
+{
+    match c {
+        .Help => .Ok(help(style)),
+        .Type => match type_of(s, arg)? {
+            .Ok(t) => .Ok(style.code(t)),
+            .Err(why) => .Err(why),
+        },
+        .Sig => match ask(s, ["map", "--sig", session_name(s, arg)])? {
+            .Ok(said) => .Ok(style.code(said)),
+            .Err(why) => .Err(why),
+        },
+        .Docs => ask(s, ["show", "--docs", session_name(s, arg)])?,
+        .Expand => match ask(s, ["show", "--expanded", session_name(s, arg)])? {
+            .Ok(said) => .Ok(style.code(said)),
+            .Err(why) => .Err(why),
+        },
+        .Test => {
+            let found = [render(o, style) for o in run_all(s)?]
+            if found.is_empty() { .Err("no tests yet: type one, such as test \"adds\" { assert 1 + 1 == 2 }") } else { .Ok(std.text.join(found, "\n")) }
+        }
+        .List => .Ok(style.code(std.text.join([e.source.clone() for e in s.entries()], "\n"))),
+        .Undo => if s.undo() { .Ok(style.paint("2", "undone")) } else { .Err("nothing to undo") },
+        .Redo => if s.redo() { .Ok(style.paint("2", "redone")) } else { .Err("nothing to redo") },
+        .Reset => {
+            s.reset()
+            .Ok(style.paint("2", "empty session"))
+        }
+        .History => {
+            let rows = if arg == "" { recent(20)? } else { search(arg, 10)? }
+            .Ok(std.text.join(["${style.paint("2", "${p.id}  ${p.ms} ms")}  ${style.code(p.source)}" for p in rows], "\n"))
+        }
+        .Save => {
+            if arg == "" { return .Err("save where? :save demo.blood") }
+            let parts = [e.source.clone() for e in s.entries()]
+            std.sys.write_text(arg, std.text.join(parts, "\n\n").concat("\n"))?
+            .Ok(style.paint("2", "saved ${parts.len()} inputs to $arg"))
+        }
+        .Load => if load_file(mut s, arg, style)? { .Ok("") } else { .Err("some of $arg didn't run") },
+        .Add => add_package(s, arg)?,
+        .Wasm => to_wasm(s, arg)?,
+        .Quit => .Ok(""),
+    }
+}
+
+/// Runs one input: a command, or Blood.
+priv fn handle(mut s: Session, src: str, style: Style) -> Next
+    needs { Engine, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, sql.Db, std.sys.Fs } fails { std.sys.IoError }
+{
+    let .Command(text) = kind_of(src) else {
+        return if submit(mut s, src, style)? { .Good } else { .Bad }
+    }
+    let answer = match parse_command(text) {
+        .Err(why) => Result<str, str>.Err(why),
+        .Ok((c, arg)) => {
+            if c is .Quit { return .Leave }
+            command(mut s, c, arg, style) catch {
+                EngineError { why } => .Err(why),
+                std.sys.IoError { path, .. } => .Err("can't read or write `$path`"),
+                e => .Err("history: $e"),
+            }
+        }
+    }
+    match answer {
+        .Ok(said) => {
+            say(said)?
+            .Good
+        }
+        .Err(why) => {
+            say("${style.paint("31", "error")} $why")?
+            .Bad
+        }
+    }
+}
+
+/// What Tab can complete: commands, the session's names, and everyday words.
+priv fn names_in(s: Session) -> Vec<str> {
+    let out = [":${m.name}" for m in repl.Menu.menu<Command>()]
+    for e in s.entries() {
+        match kind_of(e.source) {
+            .Define(n) | .Step(n) if n != "" && n != "_" && !n.contains(" ") => out.push(n),
+            _ => {}
+        }
+    }
+    let words = "assert enum match provide return service struct test while race all fork scope std.sys.Fs. std.sys.Clock.now() std.tasks.sleep( std.time.millis( std.text. std.json.encode( std.json.decode<"
+    for w in words.split(" ") { out.push(w.clone()) }
+    out
+}
+
+priv fn converse(mut s: Session, style: Style)
+    needs { Engine, std.tasks.Tasks, std.sys.Stdio, std.sys.Clock, sql.Db, std.sys.Fs, std.sys.Tty } fails { std.sys.IoError }
+{
+    say("${style.paint("31;1", "blood")} repl  ${style.paint("2", ":help for commands, Ctrl-D to leave")}")?
+    let prompt = style.paint("31;1", "blood> ")
+    let past = [p.source.clone() for p in recent(500) ?? []]
+    let pending = ""
+    loop {
+        match read_input(prompt, past, names_in(s), mut pending)? {
+            .Closed => break,
+            .Cancelled => {}
+            .Input(text) => {
+                if text.trim() == "" { continue }
+                past.push(text.clone())
+                if handle(mut s, text, style)? is .Leave { break }
+            }
+        }
+    }
+}
+
+priv fn cache_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_CACHE_HOME") is .Some(d) && d != "" { return std.path.join(d, "blood-repl") }
+    std.path.join(std.sys.Env.var("HOME") ?? ".", ".cache/blood-repl")
+}
+
+/// Whether someone is typing, rather than a file or a pipe.
+priv fn is_live(args: Args) -> bool needs { std.sys.Stdio } {
+    args.eval.is_empty() && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
+}
+
+priv fn session(args: Args, root: str, database: str) -> u8
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Tty, std.tasks.Tasks }
+    fails { std.sys.IoError, sql.Error }
+{
+    let live = is_live(args)
+    let colour = std.sys.Stdio.is_tty(1) && !args.no_color && std.sys.Env.var("NO_COLOR") is .None
+    let style = Style { colour, live }
+    prepare(root)?
+    provide { Engine.Live(root.clone(), environment(root)), sql.sqlite.Open(database, .{}) } {
+        open_history()?
+        let s = Session.new()
+        let good = true
+        for f in args.files {
+            if !load_file(mut s, f, style)? { good = false }
+        }
+        for code in args.eval {
+            if !submit_all(mut s, code, style)? { good = false }
+        }
+        if live {
+            converse(mut s, style)?
+            return 0
+        }
+        if args.eval.is_empty() && args.files.is_empty() {
+            let text = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str() ?? ""
+            good = submit_all(mut s, text, style)?
+        }
+        if good { 0 } else { 1 }
+    }
+}
+
+/// Runs a session with a scratch folder and the history database.
+priv fn start(args: Args) -> u8
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Tty, std.tasks.Tasks }
+    fails { std.sys.IoError }
+{
+    let cache = cache_dir()
+    std.sys.Fs.make_dir_all(cache)?
+    let scratch = std.test.TempDir.new_in(std.path.resolve(cache)?, "session")?
+    defer std.test.TempDir.close_quiet(move scratch)
+    session(args, scratch.path(), std.path.join(cache, "history.db")) catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        e => {
+            std.sys.Stdio.eprintln("repl: history database: $e")
+            1
+        }
+    }
+}
+
+/// Gives Ctrl-C back, after dropping the presses that already stopped something.
+priv fn release(move held: std.sys.SignalWatcher) needs { std.sys.Signals } {
+    while (try std.sys.Signals.try_recv(held)).ok() is .Some(.Some(_)) {}
+    let _ = try std.sys.Signals.close(move held)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            let args = cli.parse<Args>(std.os.args())?
+            if is_live(args) {
+                // Ctrl-C stops what is running, not the session. This comes before `PoolTasks`
+                // starts its threads, which inherit it.
+                let held = std.sys.Signals.open([.Int])?
+                defer release(move held)
+                provide { std.tasks.PoolTasks } { start(args)? }
+            } else {
+                provide { std.tasks.PoolTasks } { start(args)? }
+            }
+        } catch {
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("repl: can't use `$path`")
+                1
+            }
+            u => cli.report(u),
+        }
+    }
+}

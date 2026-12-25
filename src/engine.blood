@@ -1,0 +1,150 @@
+/// The compiler, as a service: `Engine.Live` calls `blood`, and tests script their own answers.
+namespace repl
+
+/// A scratch package of its own, so two questions can be asked at once.
+@derive(Copy, Eq, Show)
+pub enum Lane { Types, Run, Wasm }
+
+/// The part of `blood --json test` that the REPL reads. Unknown fields are skipped.
+@derive(std.Json, Show)
+pub struct Report {
+    pub ok: bool = false
+    pub choices: Vec<Choice> = []
+    pub refusals: Vec<Refusal> = []
+    pub error: str = ""
+    pub message: str = ""
+}
+
+@derive(std.Json, Show)
+pub struct Choice { pub name: str, pub cases: u64 = 0, pub observation: Option<Observation> }
+
+@derive(std.Json, Show)
+pub struct Observation {
+    pub stop: str = ""
+    pub ran: u64 = 0
+    pub detail: str = ""
+    pub stdout: str = ""
+    pub stderr: str = ""
+    pub original: str = ""
+    pub reduced: str = ""
+}
+
+@derive(std.Json, Show)
+pub struct Refusal { pub name: str = "", pub why: str = "" }
+
+/// `blood --json check`.
+@derive(std.Json)
+priv struct Checked { ok: bool = false, diagnostics: Vec<str> = [], message: str = "" }
+
+/// Why the compiler could not be asked at all.
+pub struct EngineError { pub why: str }
+
+pub shareable service Engine {
+    /// Type-checks `source` and returns its diagnostics.
+    fn check(lane: Lane, source: str) -> Vec<str> fails { EngineError };
+    /// Runs the tests in `source` that `pick` names; all of them when it is empty.
+    fn run(lane: Lane, source: str, pick: str) -> Report fails { EngineError };
+    /// Runs any other `blood` command over `source`: its output, and whether it worked.
+    fn ask(lane: Lane, source: str, args: [str]) -> (bool, str) fails { EngineError };
+}
+
+priv fn Lane.folder(l: Lane) -> str {
+    match l { .Types => "types", .Run => "run", .Wasm => "wasm" }
+}
+
+priv const MANIFEST: str = "Package { name: \"session\" }\n"
+priv const WASM_MANIFEST: str = "Package { name: \"session\", ffi: Ffi { symbols: [\"*\"] } }\n"
+
+/// An evaluation is stopped after this long.
+priv const LIMIT_SECONDS: u64 = 20
+
+priv fn blood(root: str, env: [str], lane: Lane, source: str, args: [str]) -> std.sys.Output
+    needs { std.sys.Fs, std.sys.Process } fails { EngineError }
+{
+    let dir = std.path.join(root, lane.folder())
+    let cmd = std.sys.command("blood")
+    cmd.cwd = dir.clone()
+    cmd.args = [a.clone() for a in args]
+    cmd.env = .Some([v.clone() for v in env])
+    // No `timeout_ns`: it would give `blood` a process group of its own, out of Ctrl-C's reach.
+    try {
+        std.sys.write_text(std.path.join(dir, "main.blood"), source)?
+        let out = std.sys.Process.run_status(cmd)?
+        // Ctrl-C reaches the whole foreground group: `blood` stops and the REPL doesn't.
+        if out.status is .Signal(_) {
+            stop_strays(root)
+            fail EngineError { why: "interrupted" }
+        }
+        out
+    } catch {
+        EngineError { why } => fail EngineError { why },
+        std.sys.IoError { path, kind } => {
+            if kind is .NotFound { fail EngineError { why: "can't find `$path`: is ~/.blood/bin on your PATH?" } }
+            fail EngineError { why: "`$path` failed: ${std.sys.IoError { path: path.clone(), kind }.reason()}" }
+        }
+    }
+}
+
+/// Kills the tests that an interrupted `blood` leaves running: every program started from `root`.
+/// Blood 0.0.22 doesn't stop them itself, and one in a loop would keep a core busy for good.
+priv fn stop_strays(root: str) needs { std.sys.Fs, std.sys.Process } {
+    for e in std.sys.Fs.list("/proc") ?? [] {
+        let .Some(pid) = (try std.num.parse_u64(e.name)).ok() else { continue }
+        let exe = std.sys.Fs.read_link("/proc/$pid/exe") ?? ""
+        if exe.starts_with("$root/") { let _ = try std.sys.Process.kill(pid, 9) }
+    }
+}
+
+priv fn std.sys.IoError.reason(e: std.sys.IoError) -> str {
+    match e.kind {
+        .TimedOut => "it took too long",
+        .Denied => "permission denied",
+        _ => "input or output error",
+    }
+}
+
+/// The first non-empty stream, for a `blood` that answered with plain text instead of JSON.
+priv fn said(out: std.sys.Output) -> str {
+    if out.stderr.trim() != "" { out.stderr.trim() } else { out.stdout.trim() }
+}
+
+/// This program's environment, with temporary files kept under `root` so they go when it does.
+pub fn environment(root: str) -> Vec<str> needs { std.sys.Env } {
+    let out = ["$k=$v" for (k, v) in std.sys.Env.vars() if k != "TMPDIR"]
+    out.push("TMPDIR=$root")
+    out
+}
+
+/// Lays out the scratch packages under `root`, which `Engine.Live` uses.
+pub fn prepare(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let lanes: [Lane; 3] = [.Types, .Run, .Wasm]
+    for lane in lanes {
+        let dir = std.path.join(root, lane.folder())
+        std.sys.Fs.make_dir_all(dir)?
+        let manifest = if lane is .Wasm { WASM_MANIFEST } else { MANIFEST }
+        std.sys.write_text(std.path.join(dir, "package.blood"), manifest)?
+    }
+}
+
+pub layer Engine.Live(move root: str, move env: Vec<str>): Engine needs { std.sys.Fs, std.sys.Process } {
+    fn check(lane: Lane, source: str) -> Vec<str> fails { EngineError } {
+        let out = blood(root, env, lane, source, ["--json", "check"])?
+        let got = std.json.decode<Checked>(out.stdout) catch { std.json.Bad { .. } => fail EngineError { why: said(out) } }
+        if got.diagnostics.is_empty() && !got.ok { return [got.message] }
+        got.diagnostics
+    }
+    fn run(lane: Lane, source: str, pick: str) -> Report fails { EngineError } {
+        let args: Vec<str> = ["--json", "test", "--show-output", "--timeout", "$LIMIT_SECONDS"]
+        if pick != "" {
+            args.push("--exact")
+            args.push("-k")
+            args.push(pick.clone())
+        }
+        let out = blood(root, env, lane, source, args)?
+        std.json.decode<Report>(out.stdout) catch { std.json.Bad { .. } => fail EngineError { why: said(out) } }
+    }
+    fn ask(lane: Lane, source: str, args: [str]) -> (bool, str) fails { EngineError } {
+        let out = blood(root, env, lane, source, args)?
+        (out.status == std.sys.Exit.Code(0), if out.status == std.sys.Exit.Code(0) { out.stdout.trim() } else { said(out) })
+    }
+}

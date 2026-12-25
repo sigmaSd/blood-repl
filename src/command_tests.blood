@@ -1,0 +1,17 @@
+namespace repl.tests
+
+test "commands parse by name, by unique prefix, and suggest a near one" {
+    assert repl.parse_command("type 1 + 2") == .Ok((repl.Command.Type, "1 + 2"))
+    assert repl.parse_command("q") == .Ok((repl.Command.Quit, ""))
+    let .Err(why) = repl.parse_command("hstry") else { std.test.fail_msg("should fail"); return }
+    assert why.contains(":history")
+}
+
+test "the derive writes a help row for every command" {
+    let menu = repl.Menu.menu<repl.Command>()
+    assert menu.len() == 16
+    for m in menu {
+        assert !m.help.is_empty()
+        assert repl.Menu.from_word<repl.Command>(m.name) is .Some(_)
+    }
+}

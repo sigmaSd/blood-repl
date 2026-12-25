@@ -1,0 +1,109 @@
+/// `Session` against a small model of undo, over every state the model can reach.
+namespace repl.tests
+
+/// Entries are single digits, so states stay small: `[2, 1]` is entry 2, then entry 1.
+@derive(Eq, Hash, Show)
+priv struct Undo { past: Vec<Vec<u8>>, now: Vec<u8>, future: Vec<Vec<u8>> }
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Act { Commit(u8), Undo, Redo, Reset }
+
+/// `forgets` plants a bug: a commit that leaves the redo list alone.
+@derive(Copy)
+priv struct UndoModel { forgets: bool }
+
+priv const DEPTH: u64 = 3
+
+impl verify.Model<Undo, Act> for UndoModel {
+    fn init(_m: Self, mut out: Vec<Undo>) { out.push(Undo { past: [], now: [], future: [] }) }
+    fn actions(_m: Self, s: Undo, mut out: Vec<Act>) {
+        if s.past.len() < DEPTH {
+            out.push(.Commit(1))
+            out.push(.Commit(2))
+            out.push(.Reset)
+        }
+        if !s.past.is_empty() { out.push(.Undo) }
+        if !s.future.is_empty() { out.push(.Redo) }
+    }
+    fn step(m: Self, s: Undo, a: Act) -> Option<Undo> {
+        let n = s.clone()
+        match a {
+            .Commit(e) => {
+                n.past.push(s.now.clone())
+                if !n.now.contains(e) { n.now.push(e) }
+                if !m.forgets { n.future.clear() }
+            }
+            .Reset => {
+                n.past.push(s.now.clone())
+                n.now.clear()
+                n.future.clear()
+            }
+            .Undo => {
+                let .Some(before) = (try n.past.pop()).ok() else { return .None }
+                n.future.push(s.now.clone())
+                n.now = before
+            }
+            .Redo => {
+                let .Some(after) = (try n.future.pop()).ok() else { return .None }
+                n.past.push(s.now.clone())
+                n.now = after
+            }
+        }
+        .Some(n)
+    }
+    /// Undo and redo together never hold more than was ever committed at once.
+    fn check(_m: Self, s: Undo, mut broken: Vec<verify.FailureId>) {
+        if s.past.len() + s.future.len() > DEPTH {
+            broken.push(verify.FailureId.invariant("history", .Custom("redo outlived a commit")))
+        }
+    }
+}
+
+impl verify.Named<Act> for UndoModel {
+    fn action_name(_m: Self, a: Act) -> str { std.text.show(a) }
+}
+
+/// The real thing, driven by the model's actions.
+priv struct Real { s: repl.Session }
+
+impl verify.Sut<Undo, Act> for Real {
+    fn reset(mut sut: Self) { sut.s = repl.Session.new() }
+    fn apply(mut sut: Self, a: Act) fails { verify.Refused } {
+        let ok = match a {
+            .Commit(e) => { sut.s.commit(repl.Entry { name: "d$e", source: "$e" }); true }
+            .Reset => { sut.s.reset(); true }
+            .Undo => sut.s.undo(),
+            .Redo => sut.s.redo(),
+        }
+        if !ok { fail verify.Refused {} }
+    }
+    /// Reads the private history back out by undoing and redoing a copy.
+    fn observe(sut: Self) -> Undo {
+        let back = sut.s.clone()
+        let past: Vec<Vec<u8>> = []
+        while back.undo() { past.push(digits(back)) }
+        past.reverse()
+        let ahead = sut.s.clone()
+        let future: Vec<Vec<u8>> = []
+        while ahead.redo() { future.push(digits(ahead)) }
+        future.reverse()
+        Undo { past, now: digits(sut.s), future }
+    }
+}
+
+priv fn digits(s: repl.Session) -> Vec<u8> {
+    [(std.num.parse_u64(e.source) ?? 0).to_u8() for e in s.entries()]
+}
+
+test "the session does what the undo model says, in every reachable state" {
+    let spec = verify.spec<UndoModel, Undo, Act>(UndoModel { forgets: false })
+    let space = spec.explore(.{ name: "undo" })
+    let real = Real { s: repl.Session.new() }
+    spec.conform(space, mut real, .{ name: "undo" })
+}
+
+test "the model check catches a commit that keeps the redo list" {
+    let broken = verify.spec<UndoModel, Undo, Act>(UndoModel { forgets: true })
+    let verdict = broken.try_explore(.{ name: "undo" }).verdict
+    verify.breaks("keeps redo", verdict, op: .Some("history")).assert_caught()
+}

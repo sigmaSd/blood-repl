@@ -1,0 +1,362 @@
+/// A line editor: keys in, a highlighted line out. Everything but `read_input` is pure.
+namespace repl
+
+@derive(Eq, Show)
+pub enum Key {
+    Text(str),
+    Paste(str),
+    Enter,
+    Newline,
+    Tab,
+    Backspace,
+    Delete,
+    Left,
+    Right,
+    WordLeft,
+    WordRight,
+    Up,
+    Down,
+    Home,
+    End,
+    KillLine,
+    KillWord,
+    Clear,
+    Interrupt,
+    Eof,
+}
+
+priv const PASTE_START: str = "\u{1b}[200~"
+priv const PASTE_END: str = "\u{1b}[201~"
+
+/// The keys that arrive as an escape sequence.
+priv const SEQUENCES: [(str, str); 20] = [
+    ("\u{1b}[A", "up"), ("\u{1b}[B", "down"), ("\u{1b}[C", "right"), ("\u{1b}[D", "left"),
+    ("\u{1b}OA", "up"), ("\u{1b}OB", "down"), ("\u{1b}OC", "right"), ("\u{1b}OD", "left"),
+    ("\u{1b}[H", "home"), ("\u{1b}[F", "end"), ("\u{1b}OH", "home"), ("\u{1b}OF", "end"),
+    ("\u{1b}[1~", "home"), ("\u{1b}[4~", "end"), ("\u{1b}[3~", "delete"),
+    ("\u{1b}[1;5D", "word-left"), ("\u{1b}[1;5C", "word-right"),
+    ("\u{1b}b", "word-left"), ("\u{1b}f", "word-right"), ("\u{1b}\r", "newline"),
+]
+
+priv fn named_key(name: str) -> Key {
+    match name {
+        "up" => .Up,
+        "down" => .Down,
+        "right" => .Right,
+        "left" => .Left,
+        "home" => .Home,
+        "end" => .End,
+        "delete" => .Delete,
+        "word-left" => .WordLeft,
+        "word-right" => .WordRight,
+        _ => .Newline,
+    }
+}
+
+priv fn control_key(c: u8) -> Option<Key> {
+    match c {
+        '\r' | '\n' => .Some(.Enter),
+        '\t' => .Some(.Tab),
+        127 | 8 => .Some(.Backspace),
+        1 => .Some(.Home),
+        2 => .Some(.Left),
+        3 => .Some(.Interrupt),
+        4 => .Some(.Eof),
+        5 => .Some(.End),
+        6 => .Some(.Right),
+        11 => .Some(.KillLine),
+        12 => .Some(.Clear),
+        14 => .Some(.Down),
+        16 => .Some(.Up),
+        23 => .Some(.KillWord),
+        _ => .None,
+    }
+}
+
+/// Takes the next key off the front of `input`; `None` while a sequence is incomplete.
+pub fn next_key(mut input: str) -> Option<Key> {
+    while !input.is_empty() {
+        let c = input.byte(0)
+        if c == 27 {
+            if input.starts_with(PASTE_START) {
+                let .Some(end) = (try input.find(PASTE_END)).ok() else { return .None }
+                let text = input[PASTE_START.len()..end].clone()
+                input = input[end + PASTE_END.len()..].clone()
+                return .Some(.Paste(text.replace("\r\n", "\n").replace("\r", "\n")))
+            }
+            for (bytes, name) in SEQUENCES {
+                if input.starts_with(bytes) {
+                    input = input[bytes.len()..].clone()
+                    return .Some(named_key(name))
+                }
+            }
+            // Drop a sequence we don't know: ESC, then up to its final letter.
+            let i: u64 = 1
+            if i < input.len() && (input.byte(i) == '[' || input.byte(i) == 'O') { i += 1 }
+            while i < input.len() && input.byte(i) < '@' { i += 1 }
+            input = input[input.floor_char_boundary(std.num.min(i + 1, input.len()))..].clone()
+            continue
+        }
+        if c < 32 || c == 127 {
+            input = input[1..].clone()
+            if control_key(c) is .Some(k) { return .Some(k) }
+            continue
+        }
+        let i: u64 = 0
+        while i < input.len() && input.byte(i) >= 32 && input.byte(i) != 127 { i += 1 }
+        let text = input[..i].clone()
+        input = input[i..].clone()
+        return .Some(.Text(text))
+    }
+    .None
+}
+
+/// The text being edited. `at` is a byte offset, always on a character boundary.
+@derive(Eq, Show)
+pub struct Line { pub text: str = "", pub at: u64 = 0 }
+
+pub fn Line.of(text: str) -> Line { Line { text: text.clone(), at: text.len() } }
+
+priv fn left_of(s: str, at: u64) -> u64 { if at == 0 { 0 } else { s.floor_char_boundary(at - 1) } }
+
+priv fn right_of(s: str, at: u64) -> u64 {
+    let i = at + 1
+    while i < s.len() && !s.is_char_boundary(i) { i += 1 }
+    std.num.min(i, s.len())
+}
+
+priv fn word_left(s: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && !is_name(s.byte(i - 1)) { i -= 1 }
+    while i > 0 && is_name(s.byte(i - 1)) { i -= 1 }
+    i
+}
+
+priv fn word_right(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() && !is_name(s.byte(i)) { i += 1 }
+    while i < s.len() && is_name(s.byte(i)) { i += 1 }
+    i
+}
+
+/// Replaces bytes `from..to` and leaves the cursor after what went in.
+pub fn Line.splice(mut l: Line, from: u64, to: u64, text: str)
+    requires from <= to && to <= l.text.len()
+{
+    l.text = "${l.text[..from]}$text${l.text[to..]}"
+    l.at = from + text.len()
+}
+
+/// Applies an editing key. False when the key isn't about editing.
+pub fn Line.press(mut l: Line, key: Key) -> bool {
+    let at = l.at
+    let n = l.text.len()
+    match key {
+        .Text(t) | .Paste(t) => l.splice(at, at, t),
+        .Newline => l.splice(at, at, "\n"),
+        .Backspace => l.splice(left_of(l.text, at), at, ""),
+        .Delete => {
+            l.splice(at, right_of(l.text, at), "")
+            l.at = at
+        }
+        .Left => l.at = left_of(l.text, at),
+        .Right => l.at = right_of(l.text, at),
+        .WordLeft => l.at = word_left(l.text, at),
+        .WordRight => l.at = word_right(l.text, at),
+        .Home => l.at = 0,
+        .End => l.at = n,
+        .KillLine => l.splice(at, n, ""),
+        .KillWord => l.splice(word_left(l.text, at), at, ""),
+        _ => return false,
+    }
+    true
+}
+
+/// The terminal colour of a kind of token.
+priv fn colour(t: syntax.Tone) -> str {
+    match t {
+        .Keyword => "35",
+        .StringLit => "32",
+        .Comment => "2",
+        .Number | .Constant => "33",
+        .Type => "36",
+        .Function => "34",
+        _ => "",
+    }
+}
+
+/// `src` with Blood's own highlighter applied.
+pub fn highlight(src: str) -> str {
+    let lexer = syntax.start("blood")
+    let spans: Vec<syntax.Span> = []
+    let out = ""
+    let first = true
+    for line in src.split("\n") {
+        if !first { out.push("\n") }
+        first = false
+        syntax.lex_line(mut lexer, line, mut spans)
+        for s in spans {
+            let c = colour(s.tone)
+            let text = line[s.start..s.end]
+            if c == "" { out.push(text) } else { out.push("\u{1b}[${c}m$text\u{1b}[0m") }
+        }
+    }
+    out
+}
+
+/// Where the cursor lands after `s` is printed from column `start` on a screen `width` wide.
+@derive(Copy, Eq, Show)
+pub struct Spot { pub row: u64, pub col: u64 }
+
+pub fn spot_after(s: str, start: u64, width: u64) -> Spot
+    requires width > 0
+{
+    let row: u64 = 0
+    let col = start
+    for c in s.chars() {
+        if c == '\n' {
+            row += 1
+            col = start
+        } else {
+            if col == width {
+                row += 1
+                col = 0
+            }
+            col += 1
+        }
+    }
+    Spot { row, col }
+}
+
+/// The prompt is this many columns wide, and so is the margin of the lines under it.
+pub const MARGIN: u64 = 7
+
+/// The bytes that redraw `l`, given the cursor's row in the previous drawing.
+pub fn draw(l: Line, prompt: str, width: u64, mut row: u64) -> str {
+    let out = "\u{1b}[?25l"
+    if row > 0 { out.push("\u{1b}[${row}A") }
+    out.push("\r\u{1b}[J$prompt")
+    out.push(highlight(l.text).replace("\n", "\r\n\u{1b}[2m     | \u{1b}[0m"))
+    let end = spot_after(l.text, MARGIN, width)
+    let here = spot_after(l.text[..l.at], MARGIN, width)
+    if end.row > here.row { out.push("\u{1b}[${end.row - here.row}A") }
+    out.push("\r")
+    if here.col > 0 { out.push("\u{1b}[${std.num.min(here.col, width - 1)}C") }
+    out.push("\u{1b}[?25h")
+    row = here.row
+    out
+}
+
+/// The names that could finish the word before the cursor, best first.
+pub fn completions(l: Line, names: [str]) -> (u64, Vec<str>) {
+    let from = l.at
+    while from > 0 && (is_name(l.text.byte(from - 1)) || l.text.byte(from - 1) == '.' || l.text.byte(from - 1) == ':') { from -= 1 }
+    let typed = l.text[from..l.at]
+    if typed == "" { return (from, []) }
+    let starts = [n.clone() for n in names if n.starts_with(typed)]
+    if !starts.is_empty() { return (from, starts) }
+    let m = fuzzy.Matcher.new(.Smart)
+    (from, [names[r.index].clone() for r in m.rank_lines(typed, names, 8, .Fuzzy)])
+}
+
+/// How many bytes of `b` are whole characters, when the last one may be cut short.
+pub fn whole_characters(b: [u8]) -> u64
+    ensures { n => n <= b.len() }
+{
+    let n = b.len()
+    for back in 1..=std.num.min(3, n) {
+        let c = b[n - back]
+        if c < 128 { return n }
+        if c >= 192 {
+            let size: u64 = if c >= 240 { 4 } else if c >= 224 { 3 } else { 2 }
+            return if size > back { n - back } else { n }
+        }
+    }
+    n
+}
+
+/// How reading an input ended.
+@derive(Eq, Show)
+pub enum Typed { Input(str), Cancelled, Closed }
+
+/// Reads one input from the terminal, which is in raw mode only while this runs.
+pub fn read_input(prompt: str, past: [str], names: [str], mut pending: str) -> Typed
+    needs { std.sys.Stdio, std.sys.Tty, std.sys.Fs } fails { std.sys.IoError }
+{
+    let tty = std.sys.Fs.open("/dev/tty", .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move tty)
+    let saved = std.sys.Tty.raw_mode(tty)?
+    defer {
+        let _ = try std.sys.Stdio.write_out("\u{1b}[?2004l")
+        let _ = try std.sys.Tty.restore(tty, saved)
+    }
+    std.sys.Stdio.write_out("\u{1b}[?2004h")?
+    let width = std.num.max(std.sys.Tty.winsize(tty)?.cols.to_u64(), MARGIN + 2)
+    let l = Line {}
+    let draft = ""
+    let back: u64 = 0
+    let row: u64 = 0
+    let buf = std.bytes.Bytes.new()
+    std.sys.Stdio.write_out(draw(l, prompt, width, mut row))?
+    loop {
+        while next_key(mut pending) is .Some(key) {
+            match key {
+                .Enter => {
+                    if l.text.starts_with(":") || !needs_more(l.text) {
+                        l.at = l.text.len()
+                        std.sys.Stdio.write_out(draw(l, prompt, width, mut row).concat("\r\n"))?
+                        return .Input(l.text)
+                    }
+                    let _ = l.press(.Newline)
+                }
+                .Interrupt => {
+                    std.sys.Stdio.write_out("^C\r\n")?
+                    return if l.text == "" { .Closed } else { .Cancelled }
+                }
+                .Eof => {
+                    if l.text == "" {
+                        std.sys.Stdio.write_out("\r\n")?
+                        return .Closed
+                    }
+                    let _ = l.press(.Delete)
+                }
+                .Clear => {
+                    std.sys.Stdio.write_out("\u{1b}[H\u{1b}[2J")?
+                    row = 0
+                }
+                .Up | .Down => {
+                    if key is .Up && back < past.len() {
+                        if back == 0 { draft = l.text.clone() }
+                        back += 1
+                    } else if key is .Down && back > 0 {
+                        back -= 1
+                    } else {
+                        continue
+                    }
+                    l = Line.of(if back == 0 { draft } else { past[past.len() - back] })
+                }
+                .Tab => {
+                    let (from, found) = completions(l, names)
+                    if found.len() == 1 {
+                        l.splice(from, l.at, found[0])
+                    } else if found.len() > 1 {
+                        let at = l.at
+                        l.at = l.text.len()
+                        std.sys.Stdio.write_out(draw(l, prompt, width, mut row).concat("\r\n\u{1b}[2m${std.text.join(found, "  ")}\u{1b}[0m\r\n"))?
+                        l.at = at
+                        row = 0
+                    }
+                }
+                _ => { let _ = l.press(key) }
+            }
+            std.sys.Stdio.write_out(draw(l, prompt, width, mut row))?
+        }
+        if std.sys.Stdio.read_in(mut buf)? == 0 { return .Closed }
+        // A character can arrive in two reads: keep its first half for the next one.
+        let whole = whole_characters(buf.view_of())
+        pending.push(std.text.from_utf8_lossy(buf.view_of()[..whole]))
+        let rest = buf.view_of()[whole..].to_vec()
+        buf.clear()
+        buf.push_bytes(rest)
+    }
+}

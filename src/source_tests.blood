@@ -1,0 +1,75 @@
+namespace repl.tests
+
+test "inputs are sorted by what they are" {
+    let cases: Vec<(str, repl.Kind)> = [
+        ("", .Empty),
+        ("  // just a note", .Empty),
+        (":type 1 + 2", .Command("type 1 + 2")),
+        ("fn add(a: u64) -> u64 { a }", .Define("add")),
+        ("pub fn Line.total(l: Line) -> u64 { 0 }", .Define("Line.total")),
+        ("@derive(Copy, Eq) struct Pt { x: i64 }", .Define("Pt")),
+        ("/// Doc.\n@derive(Show)\npub enum E<T> { A }", .Define("E")),
+        ("type Percent = u64 where self <= 100", .Define("Percent")),
+        ("const MAX: u64 = 3", .Define("MAX")),
+        ("impl std.Show for Pt { }", .Define("impl std.Show for Pt")),
+        ("service Greeter { fn hi() -> str; }", .Define("Greeter")),
+        ("layer Greeter.Loud: Greeter { }", .Define("Greeter.Loud")),
+        ("test \"it adds\" { assert true }", .Test("it adds")),
+        ("test \"p\" (seed: u64) { }", .Test("p")),
+        ("let xs: Vec<u64> = [1]", .Step("xs")),
+        ("let n = 4", .Step("n")),
+        ("n += 1", .Step("")),
+        ("n <<= 1", .Step("")),
+        ("p.x = 3", .Step("")),
+        ("for i in 0..3 { dbg(i) }", .Step("")),
+        ("a == b", .Value),
+        ("a <= b", .Value),
+        ("xs.map { x => x + 1 }", .Value),
+        ("show(\"a = b\")", .Value),
+        ("form(1)", .Value),
+    ]
+    for (src, want) in cases {
+        std.test.assert_eq(src, std.text.show(repl.kind_of(src)), std.text.show(want))
+    }
+}
+
+test "the reader waits for an unfinished input" {
+    let open: Vec<str> = ["fn f() {", "[1,", "@derive(Copy)", "/// Doc.", "let s = \"\"\"\nhi {"]
+    for s in open { std.test.assert_eq(s, repl.needs_more(s), true) }
+    let done: Vec<str> = ["f()", "\"{\"", "'{'", "'\\''", "1 // {", "}", "@derive(Copy) struct A { }"]
+    for s in done { std.test.assert_eq(s, repl.needs_more(s), false) }
+}
+
+test "pasted text splits into whole inputs" {
+    let got = repl.split_inputs("let a = 1\n\n@derive(Show)\nstruct P {\n  x: u64\n}\nP { x: a }\n")
+    assert got == ["let a = 1", "@derive(Show)\nstruct P {\n  x: u64\n}", "P { x: a }"]
+}
+
+/// A random nest of brackets, strings and names, with how many brackets it leaves open.
+priv fn nest(mut t: std.Tape, mut out: str) -> u64 {
+    let open: Vec<str> = []
+    for _ in 0..t.pick(24) {
+        match t.pick(6) {
+            0 => { out.push("("); open.push(")") }
+            1 => { out.push("{"); open.push("}") }
+            2 => if (try open.pop()).ok() is .Some(close) { out.push(close) }
+            3 => out.push("\"}\\\"(\"")
+            4 => out.push("'{'")
+            _ => out.push(" x ")
+        }
+    }
+    open.len()
+}
+
+test "bracket depth matches how the text was built" (seed: u64, mut t: std.Tape) {
+    let src = ""
+    let depth = nest(mut t, mut src)
+    assert repl.ending(src).depth == depth
+    assert repl.needs_more(src) == (depth > 0)
+}
+
+test "no input makes the scanner trap" (seed: u64, mut t: std.Tape) {
+    let src = t.utf8(40)
+    let _ = repl.kind_of(src)
+    for part in repl.split_inputs(src) { assert part.trim() != "" }
+}

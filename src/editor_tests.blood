@@ -1,0 +1,59 @@
+namespace repl.tests
+
+/// Feeds raw terminal bytes to a line, the way `read_input` does.
+priv fn typed(bytes: str) -> repl.Line {
+    let l = repl.Line {}
+    let input = bytes.clone()
+    while repl.next_key(mut input) is .Some(k) { let _ = l.press(k) }
+    l
+}
+
+test "keys edit the line" {
+    assert typed("helo\u{1b}[Dl").text == "hello"
+    assert typed("a b c\u{17}\u{17}").text == "a "
+    assert typed("caf\u{e9}\u{7f}").text == "caf"
+    assert typed("xy\u{1}\u{b}z").text == "z"
+    assert typed("one two\u{1b}[1;5D\u{1b}[3~").text == "one wo"
+    assert typed("a\u{1b}[99;9~b").text == "ab"
+}
+
+test "a paste is text, not keys, and waits for its end" {
+    assert typed("\u{1b}[200~fn f() {\r}\u{1b}[201~").text == "fn f() {\n}"
+    let half = "\u{1b}[200~fn"
+    assert repl.next_key(mut half) is .None
+    assert half == "\u{1b}[200~fn"
+}
+
+test "no keys put the cursor inside a character or past the end" (seed: u64, mut t: std.Tape) {
+    let keys: Vec<str> = ["a", "\u{e9}", "\u{1f600}", " ", "(", "\u{1b}[D", "\u{1b}[C", "\u{7f}", "\u{1b}[3~", "\u{17}", "\u{b}", "\u{1}", "\u{5}", "\u{1b}[1;5D", "\u{1b}[1;5C", "\u{1b}\r"]
+    let input = ""
+    for _ in 0..t.pick(40) { input.push(keys[t.pick(keys.len())]) }
+    let l = typed(input)
+    assert l.at <= l.text.len() && l.text.is_char_boundary(l.at)
+}
+
+test "a character cut between two reads is held back" {
+    let e = std.bytes.of_str("a\u{1f600}")
+    assert repl.whole_characters(e) == 5
+    for n in 2..5 { assert repl.whole_characters(e[..n]) == 1 }
+}
+
+test "the cursor's place accounts for wrapping and new lines" {
+    assert repl.spot_after("abc", 7, 10) == repl.Spot { row: 0, col: 10 }
+    assert repl.spot_after("abcd", 7, 10) == repl.Spot { row: 1, col: 1 }
+    assert repl.spot_after("ab\nc", 7, 80) == repl.Spot { row: 1, col: 8 }
+}
+
+test "highlighting only adds colour" (seed: u64, mut t: std.Tape) {
+    let src = t.ascii(40).replace("\u{1b}", "")
+    let plain = repl.highlight(src)
+    for c in ["35", "32", "2", "33", "36", "34", "0"] { plain = plain.replace("\u{1b}[${c}m", "") }
+    assert plain == src
+}
+
+test "Tab completes a prefix, then falls back to a fuzzy match" {
+    let names: Vec<str> = [":history", ":help", "page_count", "std.sys.Clock.now()"]
+    assert repl.completions(repl.Line.of("1 + page"), names) == (4, ["page_count"])
+    assert repl.completions(repl.Line.of(":h"), names).1.len() == 2
+    assert repl.completions(repl.Line.of("pgcnt"), names).1 == ["page_count"]
+}

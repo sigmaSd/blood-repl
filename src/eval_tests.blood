@@ -1,0 +1,88 @@
+namespace repl.tests
+
+/// An engine that gives one scripted answer to each question.
+priv layer repl.Engine.Scripted(move diagnostics: Vec<str>, move report: str): repl.Engine {
+    fn check(_lane: repl.Lane, _source: str) -> Vec<str> { diagnostics.clone() }
+    fn run(_lane: repl.Lane, _source: str, _pick: str) -> repl.Report fails { repl.EngineError } {
+        std.json.decode<repl.Report>(report) catch { std.json.Bad { .. } => fail repl.EngineError { why: "bad script" } }
+    }
+    fn ask(_lane: repl.Lane, _source: str, _args: [str]) -> (bool, str) { (true, "") }
+}
+
+priv const FOUND_U64: str = "[check] rejected type_mismatch: expected `()`, found `u64` (session.it) at main.blood:9:1 (expr 5)"
+
+test "a value comes back with its type, and what it printed stays apart" {
+    let report = "{\"ok\":true,\"choices\":[{\"name\":\"it\",\"observation\":{\"stop\":\"Complete\",\"stdout\":\"old\\u0001hi\\n\\u0002false:42\\u0003()\\n\",\"stderr\":\"\\u0001\\n\"}}]}"
+    provide { repl.Engine.Scripted([FOUND_U64], report), std.tasks.PoolTasks } {
+        let s = repl.Session.new()
+        assert repl.evaluate(mut s, "f()")? == .Value { printed: "hi\n", text: "42", type_name: "u64" }
+        assert s.entries().is_empty()
+    }
+}
+
+test "an expression that changed a variable is kept, so later inputs see it" {
+    let report = "{\"ok\":true,\"choices\":[{\"name\":\"it\",\"observation\":{\"stop\":\"Complete\",\"stdout\":\"\\u0001\\u0002true:3\\u0003\"}}]}"
+    provide { repl.Engine.Scripted([FOUND_U64], report), std.tasks.PoolTasks } {
+        let s = repl.Session.new()
+        s.commit(repl.Entry { name: "", source: "let xs = [1u64, 3]" })
+        let _ = repl.evaluate(mut s, "xs.pop()?")?
+        assert s.entries().len() == 2 && s.entries()[1].source == "let _ = xs.pop()?"
+    }
+}
+
+test "a refused input leaves the session alone" {
+    provide { repl.Engine.Scripted(["[check] rejected unbound_name: nope is not bound (main.blood) at main.blood:3:12"], "{}"), std.tasks.PoolTasks } {
+        let s = repl.Session.new()
+        assert repl.evaluate(mut s, "fn f() { nope() }")? is .Refused(_)
+        assert s.entries().is_empty()
+    }
+}
+
+test "diagnostics point into what was typed" {
+    let d = "[check] rejected type_mismatch: expected `bool`, found `u64` (session.f) at main.blood:12:5 (expr 2)\n --> main.blood:12:5\n  hint: compare it"
+    assert repl.explain(d, "fn f() {\n    x\n}", 11) == "type_mismatch: expected `bool`, found `u64`\n      x\n      ^\nhint: compare it"
+}
+
+test "a mistake inside a definition is marked on its own line" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.with_prefix("repl")?
+        defer std.test.TempDir.close(move dir)?
+        repl.prepare(dir.path())?
+        provide { repl.Engine.Live(dir.path(), repl.environment(dir.path())) } {
+            let s = repl.Session.new()
+            let _ = repl.evaluate(mut s, "fn one() -> u64 { 1 }")?
+            let def = repl.evaluate(mut s, "fn two() -> u64 {\n    one() + nope()\n}")?
+            assert def is .Refused(why) && why.contains("\n      one() + nope()\n              ^")
+            let tested = repl.evaluate(mut s, "test \"t\" {\n    assert one() == 1\n    nope()\n}")?
+            assert tested is .Refused(why) && why.contains("\n      nope()\n      ^")
+            assert repl.evaluate(mut s, "[1u64, 2]")? == .Value { printed: "", text: "[1, 2]", type_name: "[u64; 2]" }
+        }
+    }
+}
+
+test "a refusal without a code still loses its prefix" {
+    assert repl.explain("[check] unsupported closure: no (session.it) at main.blood:9:1", "x", 90) == "unsupported closure: no"
+}
+
+test "traps and failures lose the generated names" {
+    assert repl.reason("hi\nblood trap: bounds_check in p:p.it at main.blood:6: index 9 out of bounds for len 3\nbacktrace:\n  #0") == "bounds_check: index 9 out of bounds for len 3"
+    assert repl.reason("blood failure: test p.it returned error std.Malformed (tag 3), propagated by '?' or 'fail'") == "with std.Malformed"
+    assert repl.reason("assertion_failed: 525 < 535") == "assertion: 525 < 535"
+}
+
+test "a real compiler answers through the live engine" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.with_prefix("repl")?
+        defer std.test.TempDir.close(move dir)?
+        repl.prepare(dir.path())?
+        provide { repl.Engine.Live(dir.path(), repl.environment(dir.path())) } {
+            let s = repl.Session.new()
+            assert repl.evaluate(mut s, "let xs: Vec<u64> = [3, 1, 2]")? == .Quiet("")
+            assert repl.evaluate(mut s, "xs.sort()")? == .Quiet("")
+            assert repl.evaluate(mut s, "xs")? == .Value { printed: "", text: "[1, 2, 3]", type_name: "Vec<u64>" }
+            assert repl.evaluate(mut s, "xs[9]")? is .Failed { .. }
+            assert repl.evaluate(mut s, "1 + 2")? == .Value { printed: "", text: "3", type_name: "u64" }
+            assert s.entries().len() == 2
+        }
+    }
+}

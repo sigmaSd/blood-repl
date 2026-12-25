@@ -1,0 +1,13 @@
+namespace repl.tests
+
+test "history is searched fuzzily, best match last" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        repl.open_history()?
+        repl.remember("let xs = 1", true, 3)?
+        repl.remember("fn page_count() {}", true, 5)?
+        repl.remember("nope(); it's bad", false, 1)?
+        assert [p.source.clone() for p in repl.recent(2)?] == ["fn page_count() {}", "nope(); it's bad"]
+        assert [p.source.clone() for p in repl.search("pgcount", 5)?] == ["fn page_count() {}"]
+        assert !repl.recent(1)?[0].ok
+    }
+}
