@@ -1,4 +1,5 @@
-/// Turns one input into a program, runs it, and reads the answer back.
+/// Turns one input into a program, has the `Engine` run it, and reads the answer back. The terminal and the
+/// browser share this file: what differs between them is in their engines.
 namespace repl
 
 /// What an input did.
@@ -17,12 +18,12 @@ pub enum Outcome {
 
 // Control bytes that no ordinary output contains mark where the input's own output starts and
 // where its value is.
-priv const BEGIN: str = "\u{1}"
-priv const VALUE: str = "\u{2}"
-priv const END: str = "\u{3}"
+pub const BEGIN: str = "\u{1}"
+pub const VALUE: str = "\u{2}"
+pub const END: str = "\u{3}"
 
 /// A generated program and the 1-based line its input starts on.
-priv struct Program { text: str, line: u64 }
+pub struct Program { pub text: str, pub line: u64 }
 
 /// The session's definitions, then `extra`.
 pub fn definitions(s: Session, extra: Entry) -> str {
@@ -39,16 +40,20 @@ pub fn definitions(s: Session, extra: Entry) -> str {
 priv fn no_entry() -> Entry { Entry { name: "", source: "" } }
 
 /// A program that repeats the session's steps, then runs `input` between `before` and `after`.
-priv fn program(s: Session, before: str, input: str, after: str) -> Program {
-    let text = definitions(s, no_entry())
-    text.push("\ntest \"it\" {\n    provide { std.sys.Host, std.tasks.PoolTasks } {\n")
+priv fn program(s: Session, before: str, input: str, after: str) -> Program needs { Engine } {
+    let steps = ""
     for e in s.entries() {
-        if e.name == "" { text.push("${e.source}\n") }
+        if e.name == "" { steps.push("${e.source}\n") }
     }
-    text.push("std.sys.Stdio.write_out(\"\\u{1}\")?\nstd.sys.Stdio.eprintln(\"\\u{1}\")\n")
-    text.push(before)
+    let defs = definitions(s, no_entry())
+    wrap(Engine.shell("$defs$steps$before$input$after"), defs, steps, before, input, after)
+}
+
+/// Puts a program together inside `shell`.
+pub fn wrap(shell: Shell, defs: str, steps: str, before: str, input: str, after: str) -> Program {
+    let text = "$defs\n${shell.open}${steps}std.sys.Stdio.write_out(\"\\u{1}\")?\n${shell.ready}$before"
     let line = count_lines(text)
-    text.push("$input\n$after\nstd.sys.Stdio.write_out(\"\\u{3}\")?\n    }\n}\n")
+    text.push("$input\n$after\nstd.sys.Stdio.write_out(\"\\u{3}\")?\n${shell.close}")
     Program { text, line }
 }
 
@@ -61,13 +66,13 @@ priv fn count_lines(s: str) -> u64 {
 }
 
 /// What follows the last `mark` in `s`.
-priv fn after(s: str, mark: str) -> str {
+pub fn after(s: str, mark: str) -> str {
     let from: u64 = 0
     while (try s.find_from(mark, from)).ok() is .Some(at) { from = at + mark.len() }
     if from == 0 { "" } else { s[from..].clone() }
 }
 
-priv fn before(s: str, mark: str) -> str { s[..(s.find(mark) ?? s.len())].clone() }
+pub fn before(s: str, mark: str) -> str { s[..(s.find(mark) ?? s.len())].clone() }
 
 /// What the input printed: standard output up to its value, then what `dbg` wrote.
 priv fn printed_by(o: Observation) -> str {
@@ -92,6 +97,11 @@ priv fn dbg_line(l: str) -> str {
 /// Words a failure or a trap without the generated names around it.
 pub fn reason(detail: str) -> str {
     for line in detail.lines() {
+        if line.starts_with("blood failure: assert failed in ") {
+            // The two sides, when it compared any, follow on lines of their own.
+            let sides = after(detail, "$line\n").trim()
+            return if sides == "" { "assertion_failed" } else { "assertion: $sides" }
+        }
         if line.starts_with("blood trap: ") {
             let what = line["blood trap: ".len()..]
             let code = before(what, " in ")
@@ -100,7 +110,7 @@ pub fn reason(detail: str) -> str {
         }
         if (try line.find("returned error ")).ok() is .Some(at) {
             let named = line[at + "returned error ".len()..]
-            return "with ".concat(before(before(named, " (tag"), ", propagated"))
+            return "with ".concat(before(before(named, " (tag"), ", propagated").replace("session.", ""))
         }
         if line.starts_with("assertion_failed") || line.starts_with("blood failure: ") {
             return line.replace("blood failure: ", "").replace("assertion_failed: ", "assertion: ")
@@ -149,10 +159,16 @@ pub fn type_in(diagnostics: [str]) -> Option<str> {
     .None
 }
 
-/// Finds the type of `src` without running it, by asking for the wrong one.
+/// Finds the type of `src` without running it.
 pub fn type_of(s: Session, src: str) -> Result<str, str> needs { Engine } fails { EngineError } {
-    let p = program(s, "let it_: () =\n", src, "")
-    let found = Engine.check(.Types, p.text)?
+    let p = typing(s, src)
+    type_from(Engine.check(p.text)?, p, src)
+}
+
+/// Asks for the wrong type, so that the diagnostic names the right one.
+priv fn typing(s: Session, src: str) -> Program needs { Engine } { program(s, "let it_: () =\n", src, "") }
+
+priv fn type_from(found: [str], p: Program, src: str) -> Result<str, str> {
     if found.is_empty() { return .Ok("()") }
     if type_in(found) is .Some(t) { return .Ok(t) }
     .Err(explain(found[0], src, p.line))
@@ -171,7 +187,10 @@ pub fn touched(s: Session, src: str) -> Option<str> {
 }
 
 priv fn run_program(p: Program, src: str) -> Result<Observation, Outcome> needs { Engine } fails { EngineError } {
-    let report = Engine.run(.Run, p.text, "it")?
+    observed(Engine.run(p.text)?, p, src)
+}
+
+priv fn observed(report: Report, p: Program, src: str) -> Result<Observation, Outcome> {
     if !report.refusals.is_empty() { return .Err(.Refused(explain(report.refusals[0].why, src, p.line))) }
     for c in report.choices {
         if c.observation is .Some(o) {
@@ -192,50 +211,59 @@ priv fn run_step(mut s: Session, src: str) -> Outcome needs { Engine } fails { E
     }
 }
 
-/// Runs `src` for its value. The type check and the run happen at the same time: together they
-/// take as long as the run alone.
-priv fn run_value(mut s: Session, src: str) -> Outcome needs { Engine, std.tasks.Tasks } fails { EngineError } {
+/// Runs `src` for its value.
+priv fn run_value(mut s: Session, src: str) -> Outcome needs { Engine } fails { EngineError } {
     let watched = touched(s, src)
     let look = ""
-    let changed = "let changed_ = false"
+    let changed = ""
+    // Written out when there is nothing to watch: showing a `bool` is one more thing to compile.
+    let flag = "false"
     if watched is .Some(v) {
         look = "let seen_ = std.text.show($v)\n"
-        changed = "let changed_ = seen_ != std.text.show($v)"
+        changed = "let changed_ = seen_ != std.text.show($v)\n"
+        flag = "$${changed_}"
     }
-    let show = "$changed\nstd.sys.Stdio.write_out(\"\\u{2}$${changed_}:$${shown_}\")?"
-    let p = program(s, look.concat("let shown_ = std.text.show(\n"), src, ")\n".concat(show))
-    let (type_name, ran) = all { type_of(s, src)?, run_program(p, src)? }
-    let type_text = match type_name {
+    // Most values can be shown without knowing their type, so an engine may run that along with the check.
+    let ask = typing(s, src)
+    let untyped = program(s, "${look}let shown_ = std.text.show(\n", src, ")\n${changed}std.sys.Stdio.write_out(\"\\u{2}$flag:$${shown_}\")?")
+    let (found, guess) = Engine.check_and_run(ask.text, untyped.text)?
+    let type_text = match type_from(found, ask, src) {
         .Ok(t) => t,
         .Err(why) => return .Refused(why),
+    }
+    let guessed = guess is .Some(_)
+    let ran: Result<Observation, Outcome> = .Err(.Refused(""))
+    if guess is .Some(report) { ran = observed(report, untyped, src) }
+    let shows = true
+    if ran is .Err(.Refused(why)) {
+        // A fixed array has no `Show`, but a `Vec` of its items does.
+        let array = type_text.starts_with("[") && type_text.contains("; ")
+        let value = if array { "std.text.show([i_ for i_ in shown_])" } else { "std.text.show(shown_)" }
+        let bound = "let shown_: $type_text =\n"
+        // It type-checks alone, so showing it is what the guess was refused for: a bare literal needs the
+        // type we now know, and a type without `Show` can only be run.
+        shows = !guessed || array || why.starts_with("untyped_literal")
+        if shows {
+            ran = run_program(program(s, look.concat(bound), src, "${changed}std.sys.Stdio.write_out(\"\\u{2}$flag:$${$value}\")?"), src)?
+            shows = !(ran is .Err(.Refused(_)))
+        }
+        if !shows && watched is .Some(_) {
+            // The variable may be what lacks `Show`. Unseen, it counts as changed.
+            ran = run_program(program(s, bound, src, "std.sys.Stdio.write_out(\"\\u{2}true:$${$value}\")?"), src)?
+            shows = !(ran is .Err(.Refused(_)))
+        }
+        if !shows { ran = run_program(program(s, bound, src, "let _ = shown_"), src)? }
     }
     match ran {
         .Ok(o) => {
             let answer = before(after(o.stdout, VALUE), END)
             let split = answer.find(":") ?? 0
-            if answer[..split] == "true" { s.commit(Entry { name: "", source: "let _ = $src" }) }
+            if answer[..split] == "true" || (!shows && watched is .Some(_)) {
+                s.commit(Entry { name: "", source: "let _ = $src" })
+            } else if Engine.forgets(src) { s.commit(Entry { name: "", source: src.clone() }) }
             let printed = printed_by(o)
             if type_text == "()" { return .Quiet(printed) }
-            .Value { printed, text: answer[split + 1..].clone(), type_name: type_text }
-        }
-        // It type-checks alone, so showing it is what failed: a bare literal needs the type we now
-        // know, and a type without `Show` can only be run.
-        .Err(.Refused(why)) => {
-            let bound = "let shown_: $type_text =\n"
-            // A fixed array has no `Show`, but a `Vec` of its items does.
-            let array = type_text.starts_with("[") && type_text.contains("; ")
-            let shows = array || why.starts_with("untyped_literal")
-            let value = if array { "std.text.show([i_ for i_ in shown_])" } else { "std.text.show(shown_)" }
-            let tail = if shows { "std.sys.Stdio.write_out(\"\\u{2}$${$value}\")?" } else { "let _ = shown_" }
-            match run_program(program(s, bound, src, tail), src)? {
-                .Ok(o) => {
-                    if watched is .Some(_) { s.commit(Entry { name: "", source: "let _ = $src" }) }
-                    if type_text == "()" { return .Quiet(printed_by(o)) }
-                    let text = if shows { before(after(o.stdout, VALUE), END) } else { "" }
-                    .Value { printed: printed_by(o), text, type_name: type_text }
-                }
-                .Err(e) => e,
-            }
+            .Value { printed, text: if shows { answer[split + 1..].clone() } else { "" }, type_name: type_text }
         }
         .Err(e) => e,
     }
@@ -244,9 +272,8 @@ priv fn run_value(mut s: Session, src: str) -> Outcome needs { Engine, std.tasks
 priv fn define(mut s: Session, name: str, src: str) -> Outcome needs { Engine } fails { EngineError } {
     let entry = Entry { name: name.clone(), source: src.clone() }
     let text = definitions(s, entry)
-    let found = Engine.check(.Types, text)?
-    let first = count_lines(text) - count_lines(src)
-    if !found.is_empty() { return .Refused(explain(found[0], src, first)) }
+    let found = Engine.check(text)?
+    if !found.is_empty() { return .Refused(explain(found[0], text, 1)) }
     let again = false
     for e in s.entries() {
         if e.name == name { again = true }
@@ -270,23 +297,25 @@ priv fn last_part(token: str) -> str { after(token, "_") }
 /// Keeps a test and runs it. A failing one stays, so it can be fixed and run again.
 priv fn run_test(mut s: Session, name: str, src: str) -> Outcome needs { Engine } fails { EngineError } {
     let entry = Entry { name: "test $name", source: src.clone() }
-    let text = definitions(s, entry)
-    let report = Engine.run(.Run, text, name)?
-    let first = count_lines(text) - count_lines(src)
-    if !report.refusals.is_empty() { return .Refused(explain(report.refusals[0].why, src, first)) }
+    let report = Engine.run_tests(definitions(s, entry), [entry.clone()])?
+    if !report.refusals.is_empty() { return .Refused(report.refusals[0].why.clone()) }
     if report.choices.is_empty() { return .Refused(report.message.clone()) }
     s.commit(move entry)
     verdict(report.choices[0], report.ok)
 }
 
-/// Runs every test in the session.
-pub fn run_all(s: Session) -> Vec<Outcome> needs { Engine } fails { EngineError } {
-    let report = Engine.run(.Run, definitions(s, no_entry()), "")?
-    [verdict(c, report.ok) for c in report.choices]
+/// Runs every test in the session: the name of each, and what it did. A refusal has no name.
+pub fn run_all(s: Session) -> Vec<(str, Outcome)> needs { Engine } fails { EngineError } {
+    let tests = [e.clone() for e in s.entries() if e.name.starts_with("test ")]
+    if tests.is_empty() { return [] }
+    let report = Engine.run_tests(definitions(s, no_entry()), tests)?
+    let out: Vec<(str, Outcome)> = [("", Outcome.Refused(r.why.clone())) for r in report.refusals]
+    for c in report.choices { out.push((c.name.replace("session.", ""), verdict(c, report.ok))) }
+    out
 }
 
 /// Evaluates one finished input that is not a `:command`, and remembers what it changed.
-pub fn evaluate(mut s: Session, src: str) -> Outcome needs { Engine, std.tasks.Tasks } fails { EngineError } {
+pub fn evaluate(mut s: Session, src: str) -> Outcome needs { Engine } fails { EngineError } {
     let text = src.trim()
     match kind_of(text) {
         .Define(name) => define(mut s, name, text)?,

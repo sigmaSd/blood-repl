@@ -16,9 +16,18 @@ index 20c9b3a..fd2d4c8 100644
  priv fn eval_run_deadline<C: EvalDeadline>(m: compiler.BirModule, index: Vec<Option<u32>>, entry: u32, args: Vec<Val>, mut h: Heap, hosts: MetaHostTable, mut cap: TraceCapture, mut bc: ByteCode, mut clk: EvalClock, mut deadline: C) -> EvalAnswer fails { Trap, Gap } {
      let cov = EdgeCoverage {}
 diff --git a/compiler/package.blood b/compiler/package.blood
-index 2761b3e..a9610ff 100644
+index 2761b3e..7cb9ee3 100644
 --- a/compiler/package.blood
 +++ b/compiler/package.blood
+@@ -8,7 +8,7 @@ Package {
+     name: "blood"
+     trust: .Compiler
+     caps: [.Net]
+-    deps: [Dep { name: "verify" }, Dep { name: "diff", caps: [] }, Dep { name: "binfmt", caps: [] }, Dep { name: "blood_core", caps: [] }]
++    deps: [Dep { name: "verify" }, Dep { name: "diff", caps: [] }, Dep { name: "binfmt", caps: [] }, Dep { name: "blood_core", caps: [] }, Dep { name: "repl", caps: [] }]
+     batches: [
+         Batch { name: "bir", include: ["compiler/bir/*.blood"], exclude: ["compiler/bir/*_tests.blood"] }
+         Batch { name: "codegen", include: ["compiler/codegen/*.blood"], exclude: ["compiler/codegen/*_tests.blood"] }
 @@ -115,6 +115,7 @@ Package {
          Batch { name: "diag-render", include: ["compiler/diag/*.blood"], exclude: ["compiler/*_tests.blood"] }
          Batch { name: "lsp", include: ["compiler/lsp/*.blood"], exclude: ["compiler/*_tests.blood"] }
@@ -28,7 +37,7 @@ index 2761b3e..a9610ff 100644
          Batch { name: "find-tests", marks: [.Test, .Leaf], include: ["compiler/find/*_tests.blood"] }
          Batch { name: "resolve-group-tests", marks: [.Test, .Leaf], include: ["compiler/resolve/resolve_fixture_tests.blood"] }
 diff --git a/workspace.blood b/workspace.blood
-index 2c2c0b0..bbb6a9a 100644
+index 2c2c0b0..7bb7cb5 100644
 --- a/workspace.blood
 +++ b/workspace.blood
 @@ -1,5 +1,5 @@

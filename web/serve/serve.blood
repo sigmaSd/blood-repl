@@ -33,9 +33,10 @@ pub fn pack() -> u32 {
                 }
             }
             try {
-                let l = blood.web.load(files)?
+                let compiler = std.hot.box_new(blood.web.load(files)?)
                 let s = repl.Session.new()
-                for src in tries { Page.give(0, std.bytes.of_str(repl.respond(mut l, mut s, src))) }
+                for src in tries { Page.give(0, std.bytes.of_str(blood.web.respond(compiler, mut s, src))) }
+                let l = std.hot.box_into_inner<blood.web.Loaded>(compiler)
                 Page.give(3, blood.web.save(mut l)?)
                 0
             } catch { blood.web.Refusal { text } => { Page.give(1, std.bytes.of_str(text)); 1 } }
@@ -50,12 +51,13 @@ pub fn serve() -> u32 {
     provide { Page, std.sim.SimDisk } {
         provide { std.sys.SimFs, std.sys.Process.Test } {
             let l = blood.web.restore(next_bytes()) catch { blood.web.Refusal { text } => { Page.give(1, std.bytes.of_str(text)); return 1 } }
+            let compiler = std.hot.box_new(move l)
             let s = repl.Session.new()
             Page.give(3, std.bytes.of_str(""))
             loop {
                 let src = std.text.from_utf8_lossy(next_bytes().view_of())
                 if src == "" { return 0 }
-                Page.give(0, std.bytes.of_str(repl.respond(mut l, mut s, src)))
+                Page.give(0, std.bytes.of_str(blood.web.respond(compiler, mut s, src)))
             }
         }
     }

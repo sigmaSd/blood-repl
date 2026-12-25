@@ -2,7 +2,7 @@ Package {
     name: "replweb"
     src: "."
     entry: "replweb.serve"
-    deps: [Dep { name: "blood", caps: [.Net] }, Dep { name: "repl", caps: [.Net, .Fs, .Env, .Stdio, .Clock, .Process, .Scheduler] }]
+    deps: [Dep { name: "blood", caps: [.Net] }, Dep { name: "repl", caps: [] }]
     caps: [.Net, .Fs, .Env, .Stdio, .Clock, .Process, .Scheduler]
     ffi: Ffi { symbols: ["web_*", "blood_web_*"], common: Link { ld_flags: ["--allow-undefined"] } }
 }

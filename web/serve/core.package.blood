@@ -1,6 +1,6 @@
 Package {
     name: "repl"
     src: "."
-    deps: [Dep { name: "blood", caps: [.Net] }, Dep { name: "fuzzy" }]
-    caps: [.Net, .Fs, .Env, .Stdio, .Clock, .Process, .Scheduler]
+    deps: [Dep { name: "fuzzy" }]
+    caps: []
 }

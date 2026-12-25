@@ -9,6 +9,8 @@ pub struct Loaded {
     priv state: blood.query.ResidentState = blood.query.ResidentState.new()
     priv target: Option<Vec<u8>> = .None
     priv table: blood.drive.StdNames
+    /// The session's types and impls when its definitions last passed.
+    priv passed: Map<blood_core.DefId, blood_core.ContentHash> = Map.new()
     /// What each phase took, for tuning.
     pub trace: Vec<(str, u64)> = []
 }
@@ -16,6 +18,10 @@ pub struct Loaded {
 priv const STORE: str = "/store"
 
 priv fn Loaded.mark(mut l: Loaded, what: str) { l.trace.push((what.clone(), std.rt.monotonic_ns())) }
+
+/// What to do with a source: check what `session.it` uses, check every definition, or link `session.it`.
+@derive(Eq, Copy)
+priv enum Goal { Used, Defined, Linked }
 
 /// Why an input gave no value, worded.
 pub struct Refusal { pub text: str }
@@ -139,22 +145,27 @@ pub fn load(std_files: [(str, str)]) -> Loaded needs { std.sys.Fs, std.sys.Proce
 
 /// The first error in `source`, or none.
 pub fn check(mut l: Loaded, source: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
-    match query(mut l, source, false) { .Ok(_) => .None, .Err(why) => .Some(why) }
+    match query(mut l, source, .Used) { .Ok(_) => .None, .Err(why) => .Some(why) }
+}
+
+/// The first error in any definition of `source`, or none.
+pub fn check_all(mut l: Loaded, source: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    match query(mut l, source, .Defined) { .Ok(_) => .None, .Err(why) => .Some(why) }
 }
 
 /// Checks and links `source`, whose entry is `session.it`.
 pub fn compile(mut l: Loaded, source: str) -> compiler.BirModule needs { std.sys.Fs, std.sys.Process } fails { Refusal } {
-    match query(mut l, source, true) {
+    match query(mut l, source, .Linked) {
         .Ok(m) => m ?? fail refuse("nothing to run")
         .Err(text) => fail Refusal { text }
     }
 }
 
-priv fn query(mut l: Loaded, source: str, link: bool) -> Result<Option<compiler.BirModule>, str> needs { std.sys.Fs, std.sys.Process } {
-    (try query_in(mut l, source, link)).map_err({ move r => r.text.clone() })
+priv fn query(mut l: Loaded, source: str, goal: Goal) -> Result<Option<compiler.BirModule>, str> needs { std.sys.Fs, std.sys.Process } {
+    (try query_in(mut l, source, goal)).map_err({ move r => r.text.clone() })
 }
 
-priv fn query_in(mut l: Loaded, source: str, link: bool) -> Option<compiler.BirModule> needs { std.sys.Fs, std.sys.Process } fails { Refusal } {
+priv fn query_in(mut l: Loaded, source: str, goal: Goal) -> Option<compiler.BirModule> needs { std.sys.Fs, std.sys.Process } fails { Refusal } {
     l.trace = []
     l.mark("start")
     // A refused input leaves its session behind; the last good one is on disk.
@@ -180,9 +191,11 @@ priv fn query_in(mut l: Loaded, source: str, link: bool) -> Option<compiler.BirM
     let _ = blood.query.ingest_k2(mut owner, move edits) catch { _ => fail refuse("ingest fault") }
     l.mark("ingest")
     let found: Option<blood_core.DefId> = .None
+    let own: Vec<blood_core.DefEntry> = []
     let catalog = owner.admit_catalog() catch { _ => fail refuse("catalog") }
     for entry in catalog {
-        if entry.name.label.ends_with("it") && blood.ingest.vis_label(blood.declared_join(entry.name.ns.clone(), entry.name.label.clone())) == "session.it" { found = .Some(entry.id) }
+        if goal is .Defined && entry.id.hi != blood.query.LIBRARY_WRITER { own.push(entry.clone()) }
+        if entry.name.label.ends_with("it") && shown(entry.name) == "session.it" { found = .Some(entry.id) }
     }
     let entry_id = found ?? fail refuse("no session.it")
     if l.target is .None {
@@ -208,13 +221,48 @@ priv fn query_in(mut l: Loaded, source: str, link: bool) -> Option<compiler.BirM
     }
     let cs = blood.query.QuerySession.check_resident(mut l.state, move owner, req) catch { _ => fail refuse("check fault") }
     l.mark("check")
-    let answer = linked(mut cs, sites, prod, link)
+    let answer = linked(mut cs, sites, prod, goal is .Linked)
     l.mark("link")
     cs.into_resident(mut l.state)
+    if goal is .Defined && answer is .Ok(_) {
+        // `it` uses none of the definitions. What this finds isn't kept: that makes later programs many times slower.
+        let (roots, types) = unchecked(l, own)
+        req.scope = .Roots(roots)
+        let same = l.state.take_session(STORE) ?? fail refuse("store lost")
+        let all = blood.query.QuerySession.inspect_resident(mut l.state, move same, req) catch { _ => fail refuse("check fault") }
+        answer = linked(mut all, sites, prod, false)
+        all.into_resident(mut l.state)
+        if answer is .Ok(_) { l.passed = types }
+        l.mark("definitions")
+    }
     match answer {
         .Ok(m) => m
         .Err(text) => fail Refusal { text }
     }
+}
+
+priv fn shown(name: blood_core.DefName) -> str { blood.ingest.vis_label(blood.declared_join(name.ns.clone(), name.label.clone())) }
+
+/// Which of the session's definitions to check, and its types and impls (the capitalised names).
+///
+/// A derived impl costs a second or two, since the compiler has to run the derive. One that passed isn't
+/// checked again until a type or impl it could depend on changes.
+priv fn unchecked(l: Loaded, own: Vec<blood_core.DefEntry>) -> (Vec<blood_core.Product>, Map<blood_core.DefId, blood_core.ContentHash>) {
+    let types = Map.new<blood_core.DefId, blood_core.ContentHash>()
+    for entry in own {
+        let first = shown(entry.name).byte("session.".len())
+        if first >= 'A' && first <= 'Z' { types.insert(entry.id, entry.content) }
+    }
+    let same = true
+    for (id, content) in l.passed.entries() {
+        if types.get_cloned(id) != .Some(content) { same = false }
+    }
+    let roots: Vec<blood_core.Product> = []
+    for entry in own {
+        if same && shown(entry.name).contains("_for_") && l.passed.contains(entry.id) { continue }
+        roots.push(blood.query.member_product(entry.id, .Access))
+    }
+    (roots, types)
 }
 
 priv fn link_why(g: blood.eval.Gap) -> str { g.what.clone() }

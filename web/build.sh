@@ -10,6 +10,7 @@ git apply --check "$here/blood.patch" 2>/dev/null && git apply "$here/blood.patc
 
 mkdir -p compiler/web repl replweb
 cp "$here/compiler.blood" compiler/web/web.blood
+cp "$here/engine.blood" compiler/web/
 cp "$here"/../src/{source,session,command,menu,eval,engine}.blood "$here/serve/browser.blood" repl/
 cp "$here/serve/core.package.blood" repl/package.blood
 cp "$here/serve/serve.blood" "$here/serve/package.blood" replweb/

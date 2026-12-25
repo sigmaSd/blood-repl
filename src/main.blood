@@ -182,7 +182,7 @@ priv fn command(mut s: Session, c: Command, arg: str, style: Style) -> Result<st
             .Err(why) => .Err(why),
         },
         .Test => {
-            let found = [render(o, style) for o in run_all(s)?]
+            let found = [render(o, style) for (_, o) in run_all(s)?]
             if found.is_empty() { .Err("no tests yet: type one, such as test \"adds\" { assert 1 + 1 == 2 }") } else { .Ok(std.text.join(found, "\n")) }
         }
         .List => .Ok(style.code(std.text.join([e.source.clone() for e in s.entries()], "\n"))),

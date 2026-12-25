@@ -1,6 +1,4 @@
-/// The REPL in a browser: the compiler is called in-process instead of through `Engine`.
-///
-/// Programs are interpreted against a simulated disk and clock, and what they print is captured.
+/// The REPL behind a page: its `:commands`, and answers as JSON.
 namespace repl
 
 /// What the page draws for one input.
@@ -13,184 +11,6 @@ pub struct Reply {
     pub type_name: str = ""
     /// Names Tab can complete.
     pub names: Vec<str> = []
-}
-
-/// About ten seconds of a program that never stops.
-priv const MAX_STEPS: u64 = 150_000_000
-
-priv const TASK_WORDS: [str; 9] = ["race", "all {", "scope", "fork", "tasks", "Clock", "sleep", "sync", "par_map"]
-priv const DISK_WORDS: [str; 5] = ["Fs.", "read_text", "write_text", "std.sys.Fs", "sim."]
-
-priv const DISK_CHANGES: [str; 6] = ["write", "make_dir", "remove", "rename", "append", "copy"]
-
-priv fn mentions(text: str, words: [str]) -> bool {
-    for w in words {
-        if text.contains(w) { return true }
-    }
-    false
-}
-
-/// `body` inside the services it may use. Each one costs compile time, so only those named.
-priv fn hosted(text: str, body: str) -> str {
-    let layers = "std.sys.Stdio.Capture"
-    if mentions(text, TASK_WORDS) { layers.push(", std.tasks.Tasks.Deterministic, std.tasks.SimClock") }
-    if !mentions(text, DISK_WORDS) { return "    provide { $layers } {\n$body\n    }\n" }
-    "    provide { $layers, std.sim.SimDisk } { provide { std.sys.SimFs } {\n$body\n    } }\n"
-}
-
-priv fn steps(s: Session) -> str {
-    let out = ""
-    for e in s.entries() {
-        if e.name == "" { out.push("${e.source}\n") }
-    }
-    out
-}
-
-/// The same program as the terminal's, as a function that answers what it printed.
-priv fn browser_program(s: Session, before: str, input: str, after: str) -> Program {
-    let head = definitions(s, no_entry())
-    let uses = "$head$before$input$after${steps(s)}"
-    let lead = "let fine_ = try {\n${steps(s)}std.sys.Stdio.write_out(\"\\u{1}\")?\n$before"
-    let body = "$lead\u{5}$input\n$after\nstd.sys.Stdio.write_out(\"\\u{3}\")?\ntrue } catch { _ => false }\nlet out_ = std.sys.Stdio.Capture.stdout_text() ?? \"\"\nif fine_ { out_ } else { \"$${out_}\\u{4}\" }"
-    let text = "$head\nfn it() -> str {\n${hosted(uses, body)}}\n"
-    let at = text.find("\u{5}") ?? 0
-    Program { text: text.replace("\u{5}", ""), line: count_lines(text[..at]) }
-}
-
-/// Which error the input failed with. A catch-all can't name what it caught, so the checker is
-/// asked for each error the input can raise, and the input runs again with an arm for each.
-priv fn raised(mut l: blood.web.Loaded, s: Session, input: str) -> str needs { std.sys.Fs, std.sys.Process } {
-    let head = definitions(s, no_entry())
-    let kept = if kind_of(input) is .Value { "let _ = $input" } else { input.clone() }
-    let arms = ""
-    for _ in 0..8 {
-        let tried = "try {\n${steps(s)}$kept\n\"\"\n} catch {\n$arms}"
-        if arms == "" { tried = "${steps(s)}$kept\n\"\"" }
-        let text = "$head\nfn it() -> str {\n${hosted("$head$tried", tried)}}\n"
-        let .Some(why) = blood.web.check(mut l, text) else {
-            let name = blood.web.answer(mut l, text, MAX_STEPS) ?? ""
-            return if name == "" { "it returned an error" } else { "with ${name.replace("session.", "")}" }
-        }
-        let name = before(after(why, "unhandled_failure: `"), "`")
-        if name == "" { name = before(after(why, "does not cover every case of `"), "`") }
-        if name == "" { break }
-        arms.push("$name { .. } => \"$name\"\n")
-    }
-    "it returned an error"
-}
-
-priv fn run_browser(mut l: blood.web.Loaded, s: Session, p: Program, src: str) -> Result<Observation, Outcome> needs { std.sys.Fs, std.sys.Process } {
-    let out = blood.web.answer(mut l, p.text, MAX_STEPS) catch {
-        blood.web.Refusal { text } => return .Err(.Refused(explain(text, src, p.line)))
-        blood.web.Trapped { text } => {
-            let why = if text.starts_with("the interpreter can't") { "this needs machine code, which only the terminal version runs" }
-                else if text.starts_with("step_budget_exceeded") { "it ran for too long, so it was stopped" } else { text }
-            return .Err(.Failed { printed: "", why })
-        }
-    }
-    if out.ends_with("\u{4}") {
-        let said = out[..out.len() - 1].clone()
-        let printed = before(before(after(said, BEGIN), VALUE), END)
-        return .Err(.Failed { printed, why: raised(mut l, s, src) })
-    }
-    .Ok(Observation { stop: "Complete", stdout: out })
-}
-
-priv fn browser_type(mut l: blood.web.Loaded, s: Session, src: str) -> Result<str, str> needs { std.sys.Fs, std.sys.Process } {
-    let p = browser_program(s, "let it_: () =\n", src, "")
-    let .Some(why) = blood.web.check(mut l, p.text) else { return .Ok("()") }
-    if type_in([why.clone()]) is .Some(t) { return .Ok(t) }
-    .Err(explain(why, src, p.line))
-}
-
-priv fn browser_value(mut l: blood.web.Loaded, mut s: Session, src: str) -> Outcome needs { std.sys.Fs, std.sys.Process } {
-    let type_text = match browser_type(mut l, s, src) {
-        .Ok(t) => t
-        .Err(why) => return .Refused(why)
-    }
-    let watched = touched(s, src)
-    // A fixed array has no `Show`, but a `Vec` of its items does.
-    let array = type_text.starts_with("[") && type_text.contains("; ")
-    let value = if array { "std.text.show([i_ for i_ in shown_])" } else { "std.text.show(shown_)" }
-    let look = ""
-    let changed = ""
-    let flag = "false"
-    if watched is .Some(v) {
-        look = "let seen_ = std.text.show($v)\n"
-        changed = "let changed_ = seen_ != std.text.show($v)\n"
-        flag = "$${changed_}"
-    }
-    let bound = "${look}let shown_: $type_text =\n"
-    let full = browser_program(s, bound, src, "${changed}std.sys.Stdio.write_out(\"\\u{2}$flag:$${$value}\")?")
-    let shows = type_text != "()"
-    let ran = run_browser(mut l, s, full, src)
-    if ran is .Err(.Refused(_)) {
-        // It type-checks alone, so it can run but not be shown.
-        shows = false
-        ran = run_browser(mut l, s, browser_program(s, bound, src, "let _ = shown_"), src)
-    }
-    match ran {
-        .Err(e) => e
-        .Ok(o) => {
-            let answer = before(after(o.stdout, VALUE), END)
-            let split = answer.find(":") ?? 0
-            // The disk is simulated, so what an input did to it has to be done again too.
-            if answer[..split] == "true" || (!shows && watched is .Some(_)) {
-                s.commit(Entry { name: "", source: "let _ = $src" })
-            } else if mentions(src, DISK_WORDS) && mentions(src, DISK_CHANGES) { s.commit(Entry { name: "", source: src.clone() }) }
-            if type_text == "()" { return .Quiet(printed_by(o)) }
-            .Value { printed: printed_by(o), text: if shows { answer[split + 1..].clone() } else { "" }, type_name: type_text }
-        }
-    }
-}
-
-priv fn browser_define(mut l: blood.web.Loaded, mut s: Session, name: str, src: str) -> Outcome needs { std.sys.Fs, std.sys.Process } {
-    let entry = Entry { name: name.clone(), source: src.clone() }
-    let text = definitions(s, entry)
-    let first = count_lines(text) - count_lines(src)
-    let why = blood.web.check(mut l, "$text\nfn it() -> str { \"\" }\n")
-    if why is .Some(w) { return .Refused(explain(w, src, first)) }
-    let again = false
-    for e in s.entries() {
-        if e.name == name { again = true }
-    }
-    s.commit(move entry)
-    .Defined { name: name.clone(), again }
-}
-
-/// A test's body, run as a program. Drawing inputs needs the real test runner.
-priv fn browser_test(mut l: blood.web.Loaded, mut s: Session, name: str, src: str) -> Outcome needs { std.sys.Fs, std.sys.Process } {
-    let open = src.find("{") ?? 0
-    if src[..open].contains("(") { return .Refused("tests that draw their inputs only run in the terminal version") }
-    let body = src[open + 1..src.trim_end().len() - 1].clone()
-    let clean = Session.new()
-    for e in s.entries() {
-        if e.name != "" { clean.commit(e.clone()) }
-    }
-    match run_browser(mut l, clean, browser_program(clean, "", body, ""), body) {
-        .Err(.Refused(why)) => .Refused(why.clone())
-        ran => {
-            s.commit(Entry { name: "test $name", source: src.clone() })
-            match ran { .Err(e) => e.clone(), .Ok(_) => .Tested { name: name.clone(), cases: 1 } }
-        }
-    }
-}
-
-priv fn browser_evaluate(mut l: blood.web.Loaded, mut s: Session, src: str) -> Outcome needs { std.sys.Fs, std.sys.Process } {
-    let text = src.trim()
-    match kind_of(text) {
-        .Define(name) => browser_define(mut l, mut s, name, text)
-        .Test(name) => browser_test(mut l, mut s, name, text)
-        .Step(_) => match run_browser(mut l, s, browser_program(s, "", text, ""), text) {
-            .Ok(o) => {
-                s.commit(Entry { name: "", source: text })
-                .Quiet(printed_by(o))
-            }
-            .Err(e) => e
-        }
-        .Value => browser_value(mut l, mut s, text)
-        .Empty | .Command(_) => .Quiet("")
-    }
 }
 
 priv fn reply(move o: Outcome) -> Reply {
@@ -210,7 +30,7 @@ priv fn wrong(text: str) -> Reply { Reply { kind: "error", text: text.clone() } 
 /// Commands that need a disk, packages or the native toolchain.
 priv fn only_native(c: Command) -> bool { c is .Sig | .Docs | .Expand | .History | .Save | .Load | .Add | .Wasm | .Quit }
 
-priv fn browser_command(mut l: blood.web.Loaded, mut s: Session, c: Command, arg: str) -> Reply needs { std.sys.Fs, std.sys.Process } {
+priv fn browser_command(mut s: Session, c: Command, arg: str) -> Reply needs { Engine } fails { EngineError } {
     if only_native(c) { return wrong("that command only works in the terminal version") }
     match c {
         .Help => {
@@ -223,16 +43,12 @@ priv fn browser_command(mut l: blood.web.Loaded, mut s: Session, c: Command, arg
             }
             says("${out}Anything else is Blood: a definition, a `let`, a test or an expression.")
         }
-        .Type => match browser_type(mut l, s, arg) { .Ok(t) => Reply { kind: "type", text: t }, .Err(why) => wrong(why) }
+        .Type => match type_of(s, arg)? { .Ok(t) => Reply { kind: "type", text: t }, .Err(why) => wrong(why) }
         .Test => {
             let out: Vec<str> = []
-            for e in s.entries() {
-                if !e.name.starts_with("test ") { continue }
-                let copy = Session.new()
-                for d in s.entries() { copy.commit(d.clone()) }
-                let name = e.name["test ".len()..].clone()
-                let r = reply(browser_test(mut l, mut copy, name, e.source.clone()))
-                out.push(if r.kind == "pass" { "pass ${r.text}" } else { "failed ${e.name["test ".len()..]}: ${r.text}" })
+            for (name, o) in run_all(s)? {
+                let r = reply(o.clone())
+                out.push(if name == "" { "error ${r.text}" } else if r.kind == "pass" { "pass $name" } else { "failed $name: ${r.text}" })
             }
             if out.is_empty() { return wrong("no tests yet: type one, such as test \"adds\" { assert 1 + 1 == 2 }") }
             says(std.text.join(out, "\n"))
@@ -259,14 +75,17 @@ priv fn known(s: Session) -> Vec<str> {
     out
 }
 
+priv fn answered(mut s: Session, src: str) -> Reply needs { Engine } fails { EngineError } {
+    let .Command(text) = kind_of(src) else { return reply(evaluate(mut s, src)?) }
+    match parse_command(text) {
+        .Err(why) => wrong(why)
+        .Ok((c, arg)) => browser_command(mut s, c, arg)?
+    }
+}
+
 /// Answers one input as the JSON the page reads.
-pub fn respond(mut l: blood.web.Loaded, mut s: Session, src: str) -> str needs { std.sys.Fs, std.sys.Process } {
-    let r = if kind_of(src) is .Command(text) {
-        match parse_command(text) {
-            .Err(why) => wrong(why)
-            .Ok((c, arg)) => browser_command(mut l, mut s, c, arg)
-        }
-    } else { reply(browser_evaluate(mut l, mut s, src)) }
+pub fn respond(mut s: Session, src: str) -> str needs { Engine } {
+    let r = answered(mut s, src) catch { EngineError { why } => wrong(why) }
     r.names = known(s)
     std.json.encode(r)
 }

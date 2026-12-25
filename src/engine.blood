@@ -1,4 +1,5 @@
-/// The compiler, as a service: `Engine.Live` calls `blood`, and tests script their own answers.
+/// The compiler, as a service: `Engine.Live` calls `blood`, `blood.web.Browser` (web/engine.blood) runs it
+/// in-process, and tests script their own answers.
 namespace repl
 
 /// A scratch package of its own, so two questions can be asked at once.
@@ -39,11 +40,22 @@ priv struct Checked { ok: bool = false, diagnostics: Vec<str> = [], message: str
 /// Why the compiler could not be asked at all.
 pub struct EngineError { pub why: str }
 
-pub shareable service Engine {
+/// What goes around the steps and the input of a program, so that an engine can run it.
+pub struct Shell { pub open: str, pub ready: str = "", pub close: str }
+
+pub service Engine {
+    /// The shell for a program that contains `uses`.
+    fn shell(uses: str) -> Shell;
     /// Type-checks `source` and returns its diagnostics.
-    fn check(lane: Lane, source: str) -> Vec<str> fails { EngineError };
-    /// Runs the tests in `source` that `pick` names; all of them when it is empty.
-    fn run(lane: Lane, source: str, pick: str) -> Report fails { EngineError };
+    fn check(source: str) -> Vec<str> fails { EngineError };
+    /// Runs a program written in this engine's shell: one choice, or a refusal.
+    fn run(source: str) -> Report fails { EngineError };
+    /// Checks `typing`, and runs `source` too when that takes no longer than the check alone.
+    fn check_and_run(typing: str, source: str) -> (Vec<str>, Option<Report>) fails { EngineError };
+    /// Runs `tests`, which `source` contains. Refusals come back worded.
+    fn run_tests(source: str, tests: [Entry]) -> Report fails { EngineError };
+    /// Whether what `input` did is gone once its program ends, so that later ones have to repeat it.
+    fn forgets(input: str) -> bool;
     /// Runs any other `blood` command over `source`: its output, and whether it worked.
     fn ask(lane: Lane, source: str, args: [str]) -> (bool, str) fails { EngineError };
 }
@@ -126,23 +138,48 @@ pub fn prepare(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     }
 }
 
-pub layer Engine.Live(move root: str, move env: Vec<str>): Engine needs { std.sys.Fs, std.sys.Process } {
-    fn check(lane: Lane, source: str) -> Vec<str> fails { EngineError } {
-        let out = blood(root, env, lane, source, ["--json", "check"])?
-        let got = std.json.decode<Checked>(out.stdout) catch { std.json.Bad { .. } => fail EngineError { why: said(out) } }
-        if got.diagnostics.is_empty() && !got.ok { return [got.message] }
-        got.diagnostics
+priv fn checked(root: str, env: [str], source: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+    let out = blood(root, env, .Types, source, ["--json", "check"])?
+    let got = std.json.decode<Checked>(out.stdout) catch { std.json.Bad { .. } => fail EngineError { why: said(out) } }
+    if got.diagnostics.is_empty() && !got.ok { return [got.message] }
+    got.diagnostics
+}
+
+/// Runs the tests in `source` that `pick` names; all of them when it is empty.
+priv fn tested(root: str, env: [str], source: str, pick: str) -> Report needs { std.sys.Fs, std.sys.Process } fails { EngineError } {
+    let args: Vec<str> = ["--json", "test", "--show-output", "--timeout", "$LIMIT_SECONDS"]
+    if pick != "" {
+        args.push("--exact")
+        args.push("-k")
+        args.push(pick.clone())
     }
-    fn run(lane: Lane, source: str, pick: str) -> Report fails { EngineError } {
-        let args: Vec<str> = ["--json", "test", "--show-output", "--timeout", "$LIMIT_SECONDS"]
-        if pick != "" {
-            args.push("--exact")
-            args.push("-k")
-            args.push(pick.clone())
+    let out = blood(root, env, .Run, source, args)?
+    std.json.decode<Report>(out.stdout) catch { std.json.Bad { .. } => fail EngineError { why: said(out) } }
+}
+
+pub layer Engine.Live(move root: str, move env: Vec<str>): Engine needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    fn shell(_uses: str) -> Shell {
+        Shell {
+            open: "test \"it\" {\n    provide { std.sys.Host, std.tasks.PoolTasks } {\n",
+            ready: "std.sys.Stdio.eprintln(\"\\u{1}\")\n",
+            close: "    }\n}\n",
         }
-        let out = blood(root, env, lane, source, args)?
-        std.json.decode<Report>(out.stdout) catch { std.json.Bad { .. } => fail EngineError { why: said(out) } }
     }
+    fn check(source: str) -> Vec<str> fails { EngineError } { checked(root, env, source)? }
+    fn run(source: str) -> Report fails { EngineError } { tested(root, env, source, "it")? }
+    /// Each has a process of its own, so together they take as long as the run alone.
+    fn check_and_run(typing: str, source: str) -> (Vec<str>, Option<Report>) fails { EngineError } {
+        let (found, report) = all { checked(root, env, typing)?, tested(root, env, source, "it")? }
+        (found, .Some(report))
+    }
+    fn run_tests(source: str, tests: [Entry]) -> Report fails { EngineError } {
+        let pick = if tests.len() == 1 { tests[0].name["test ".len()..].clone() } else { "" }
+        let report = tested(root, env, source, pick)?
+        for i in 0..report.refusals.len() { report.refusals[i].why = explain(report.refusals[i].why, source, 1) }
+        report
+    }
+    /// Files are real here.
+    fn forgets(_input: str) -> bool { false }
     fn ask(lane: Lane, source: str, args: [str]) -> (bool, str) fails { EngineError } {
         let out = blood(root, env, lane, source, args)?
         (out.status == std.sys.Exit.Code(0), if out.status == std.sys.Exit.Code(0) { out.stdout.trim() } else { said(out) })

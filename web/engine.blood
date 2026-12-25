@@ -1,0 +1,134 @@
+/// The REPL's engine in a browser: the compiler is called in-process instead of through `blood`.
+///
+/// Programs are interpreted against a simulated disk and clock, and what they print is captured. This file is
+/// built as part of Blood's own package: the compiler uses `Unsafe`, which no other may provide in a service.
+namespace blood.web;
+
+/// About ten seconds of a program that never stops.
+priv const MAX_STEPS: u64 = 150_000_000
+
+priv const TASK_WORDS: [str; 9] = ["race", "all {", "scope", "fork", "tasks", "Clock", "sleep", "sync", "par_map"]
+priv const DISK_WORDS: [str; 5] = ["Fs.", "read_text", "write_text", "std.sys.Fs", "sim."]
+
+priv const DISK_CHANGES: [str; 6] = ["write", "make_dir", "remove", "rename", "append", "copy"]
+
+priv fn mentions(text: str, words: [str]) -> bool {
+    for w in words {
+        if text.contains(w) { return true }
+    }
+    false
+}
+
+/// `body` inside the services it may use. Each one costs compile time, so only those named.
+priv fn hosted(text: str, body: str) -> str {
+    let layers = "std.sys.Stdio.Capture"
+    if mentions(text, TASK_WORDS) { layers.push(", std.tasks.Tasks.Deterministic, std.tasks.SimClock") }
+    if !mentions(text, DISK_WORDS) { return "    provide { $layers } {\n$body\n    }\n" }
+    "    provide { $layers, std.sim.SimDisk } { provide { std.sys.SimFs } {\n$body\n    } }\n"
+}
+
+priv const TRY: str = "let fine_ = try {\n"
+priv const CAUGHT: str = "true } catch { _ => false }\nlet out_ = std.sys.Stdio.Capture.stdout_text() ?? \"\"\nif fine_ { out_ } else { \"$${out_}\\u{4}\" }"
+
+/// `it` answers what it printed, and ends that with a mark when it failed.
+priv fn browser_shell(uses: str) -> repl.Shell {
+    let text = "\nfn it() -> str {\n${hosted(uses, "$TRY\u{5}$CAUGHT")}}\n"
+    repl.Shell { open: repl.before(text, "\u{5}"), close: repl.after(text, "\u{5}") }
+}
+
+// Where `repl.wrap` and `repl.evaluate` have a program print its marks.
+priv const BEGINS: str = "std.sys.Stdio.write_out(\"\\u{1}\")?\n"
+priv const SHOWS: str = "std.sys.Stdio.write_out(\"\\u{2}"
+priv const ENDS: str = "std.sys.Stdio.write_out(\"\\u{3}"
+
+/// Which error `source` failed with. A catch-all can't name what it caught, so the checker is asked for
+/// each error the program can raise, and it runs again with an arm for each. Nothing reads what this run
+/// prints, and code that isn't there needn't be compiled, so it goes without its marks.
+priv fn raised(mut l: Loaded, source: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let inside = repl.before(repl.after(source, TRY), CAUGHT)
+    let kept = repl.before(repl.before(inside, SHOWS), ENDS).replace(BEGINS, "")
+    let arms = ""
+    for _ in 0..8 {
+        let tried = if arms == "" { "$kept\"\"" } else { "try {\n$kept\"\"\n} catch {\n$arms}" }
+        let text = "${repl.before(source, TRY)}$tried${repl.after(source, CAUGHT)}"
+        let .Some(why) = check(mut l, text) else {
+            let name = answer(mut l, text, MAX_STEPS) ?? ""
+            return if name == "" { "it returned an error" } else { "with ${name.replace("session.", "")}" }
+        }
+        let name = repl.before(repl.after(why, "unhandled_failure: `"), "`")
+        if name == "" { name = repl.before(repl.after(why, "does not cover every case of `"), "`") }
+        if name == "" { break }
+        arms.push("$name { .. } => \"$name\"\n")
+    }
+    "it returned an error"
+}
+
+priv fn found(mut l: Loaded, source: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } {
+    let why = if source.contains("\nfn it() -> str {\n") {
+        check(mut l, source)
+    } else {
+        // Definitions alone, which still need a place to start from.
+        check_all(mut l, "$source\nfn it() -> str { \"\" }\n")
+    }
+    match why { .Some(text) => [text], .None => [] }
+}
+
+priv fn failed(stdout: str, detail: str) -> repl.Report {
+    repl.Report { choices: [repl.Choice { name: "it", observation: .Some(repl.Observation { stop: "Failed", stdout: stdout.clone(), detail: detail.clone() }) }] }
+}
+
+priv fn interpreted(mut l: Loaded, source: str) -> repl.Report needs { std.sys.Fs, std.sys.Process } {
+    let out = answer(mut l, source, MAX_STEPS) catch {
+        Refusal { text } => return repl.Report { refusals: [repl.Refusal { why: text }] }
+        Trapped { text } => {
+            if text.starts_with("the interpreter can't") { return failed("", "this needs machine code, which only the terminal version runs") }
+            return failed("", if text.starts_with("step_budget_exceeded") { "it ran for too long, so it was stopped" } else { text })
+        }
+    }
+    if out.ends_with("\u{4}") { return failed(repl.before(out, "\u{4}"), raised(mut l, source)) }
+    repl.Report { ok: true, choices: [repl.Choice { name: "it", observation: .Some(repl.Observation { stop: "Complete", stdout: out }) }] }
+}
+
+/// Runs the body of each test as a program. Drawing inputs needs the real test runner.
+priv fn interpreted_tests(mut l: Loaded, source: str, tests: [repl.Entry]) -> repl.Report needs { std.sys.Fs, std.sys.Process } {
+    let report = repl.Report { ok: true }
+    for t in tests {
+        let open = t.source.find("{") ?? 0
+        if t.source[..open].contains("(") { return repl.Report { message: "tests that draw their inputs only run in the terminal version" } }
+    }
+    let wrong = found(mut l, source)
+    if !wrong.is_empty() { return repl.Report { refusals: [repl.Refusal { why: repl.explain(wrong[0], source, 1) }] } }
+    for t in tests {
+        let open = t.source.find("{") ?? 0
+        let body = t.source[open + 1..t.source.trim_end().len() - 1].clone()
+        let ran = interpreted(mut l, repl.wrap(browser_shell("$source$body"), source, "", "", body, "").text)
+        if !ran.ok { report.ok = false }
+        for r in ran.refusals { report.refusals.push(repl.Refusal { why: repl.explain(r.why, "", 1) }) }
+        for c in ran.choices {
+            let .Some(o) = c.observation else { continue }
+            let seen = o.clone()
+            seen.stdout = repl.before(repl.after(o.stdout, repl.BEGIN), repl.END)
+            report.choices.push(repl.Choice { name: t.name["test ".len()..].clone(), observation: .Some(seen) })
+        }
+    }
+    report
+}
+
+/// The compiler in this module. A service's own state can't change, so `compiler` is a `std.hot` box of a
+/// `Loaded`; a `Mutex` won't do, as the compiler can't move between threads.
+pub layer Browser(move compiler: u64): repl.Engine needs { std.sys.Fs, std.sys.Process } {
+    fn shell(uses: str) -> repl.Shell { browser_shell(uses) }
+    fn check(source: str) -> Vec<str> { std.hot.with_box_mut(compiler, |mut l: Loaded| { found(mut l, source) }) }
+    fn run(source: str) -> repl.Report { std.hot.with_box_mut(compiler, |mut l: Loaded| { interpreted(mut l, source) }) }
+    /// One thread: running a guess that may be refused would cost as much as the check.
+    fn check_and_run(typing: str, _source: str) -> (Vec<str>, Option<repl.Report>) { (std.hot.with_box_mut(compiler, |mut l: Loaded| { found(mut l, typing) }), .None) }
+    fn run_tests(source: str, tests: [repl.Entry]) -> repl.Report { std.hot.with_box_mut(compiler, |mut l: Loaded| { interpreted_tests(mut l, source, tests) }) }
+    /// Each program starts with an empty disk.
+    fn forgets(input: str) -> bool { mentions(input, DISK_WORDS) && mentions(input, DISK_CHANGES) }
+    fn ask(_lane: repl.Lane, _source: str, _args: [str]) -> (bool, str) { (false, "only the terminal version can do that") }
+}
+
+/// `repl.respond` with the compiler in the box `compiler`.
+pub fn respond(compiler: u64, mut s: repl.Session, src: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    provide { Browser(compiler) } { repl.respond(mut s, src) }
+}

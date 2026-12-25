@@ -2,18 +2,24 @@ namespace repl.tests
 
 /// An engine that gives one scripted answer to each question.
 priv layer repl.Engine.Scripted(move diagnostics: Vec<str>, move report: str): repl.Engine {
-    fn check(_lane: repl.Lane, _source: str) -> Vec<str> { diagnostics.clone() }
-    fn run(_lane: repl.Lane, _source: str, _pick: str) -> repl.Report fails { repl.EngineError } {
-        std.json.decode<repl.Report>(report) catch { std.json.Bad { .. } => fail repl.EngineError { why: "bad script" } }
-    }
+    fn shell(_uses: str) -> repl.Shell { repl.Shell { open: "", close: "" } }
+    fn check(_source: str) -> Vec<str> { diagnostics.clone() }
+    fn run(_source: str) -> repl.Report fails { repl.EngineError } { scripted(report)? }
+    fn check_and_run(_typing: str, _source: str) -> (Vec<str>, Option<repl.Report>) fails { repl.EngineError } { (diagnostics.clone(), .Some(scripted(report)?)) }
+    fn run_tests(_source: str, _tests: [repl.Entry]) -> repl.Report fails { repl.EngineError } { scripted(report)? }
+    fn forgets(_input: str) -> bool { false }
     fn ask(_lane: repl.Lane, _source: str, _args: [str]) -> (bool, str) { (true, "") }
+}
+
+priv fn scripted(report: str) -> repl.Report fails { repl.EngineError } {
+    std.json.decode<repl.Report>(report) catch { std.json.Bad { .. } => fail repl.EngineError { why: "bad script" } }
 }
 
 priv const FOUND_U64: str = "[check] rejected type_mismatch: expected `()`, found `u64` (session.it) at main.blood:9:1 (expr 5)"
 
 test "a value comes back with its type, and what it printed stays apart" {
     let report = "{\"ok\":true,\"choices\":[{\"name\":\"it\",\"observation\":{\"stop\":\"Complete\",\"stdout\":\"old\\u0001hi\\n\\u0002false:42\\u0003()\\n\",\"stderr\":\"\\u0001\\n\"}}]}"
-    provide { repl.Engine.Scripted([FOUND_U64], report), std.tasks.PoolTasks } {
+    provide { repl.Engine.Scripted([FOUND_U64], report) } {
         let s = repl.Session.new()
         assert repl.evaluate(mut s, "f()")? == .Value { printed: "hi\n", text: "42", type_name: "u64" }
         assert s.entries().is_empty()
@@ -22,7 +28,7 @@ test "a value comes back with its type, and what it printed stays apart" {
 
 test "an expression that changed a variable is kept, so later inputs see it" {
     let report = "{\"ok\":true,\"choices\":[{\"name\":\"it\",\"observation\":{\"stop\":\"Complete\",\"stdout\":\"\\u0001\\u0002true:3\\u0003\"}}]}"
-    provide { repl.Engine.Scripted([FOUND_U64], report), std.tasks.PoolTasks } {
+    provide { repl.Engine.Scripted([FOUND_U64], report) } {
         let s = repl.Session.new()
         s.commit(repl.Entry { name: "", source: "let xs = [1u64, 3]" })
         let _ = repl.evaluate(mut s, "xs.pop()?")?
@@ -31,7 +37,7 @@ test "an expression that changed a variable is kept, so later inputs see it" {
 }
 
 test "a refused input leaves the session alone" {
-    provide { repl.Engine.Scripted(["[check] rejected unbound_name: nope is not bound (main.blood) at main.blood:3:12"], "{}"), std.tasks.PoolTasks } {
+    provide { repl.Engine.Scripted(["[check] rejected unbound_name: nope is not bound (main.blood) at main.blood:3:12"], "{}") } {
         let s = repl.Session.new()
         assert repl.evaluate(mut s, "fn f() { nope() }")? is .Refused(_)
         assert s.entries().is_empty()
@@ -68,6 +74,8 @@ test "traps and failures lose the generated names" {
     assert repl.reason("hi\nblood trap: bounds_check in p:p.it at main.blood:6: index 9 out of bounds for len 3\nbacktrace:\n  #0") == "bounds_check: index 9 out of bounds for len 3"
     assert repl.reason("blood failure: test p.it returned error std.Malformed (tag 3), propagated by '?' or 'fail'") == "with std.Malformed"
     assert repl.reason("assertion_failed: 525 < 535") == "assertion: 525 < 535"
+    assert repl.reason("blood failure: assert failed in p:p.t#1f (main.blood:3)\n2 != 3\n") == "assertion: 2 != 3"
+    assert repl.reason("blood failure: assert failed in p:p.t#1f (main.blood:4)\n") == "assertion_failed"
 }
 
 test "a real compiler answers through the live engine" {
@@ -83,6 +91,11 @@ test "a real compiler answers through the live engine" {
             assert repl.evaluate(mut s, "xs[9]")? is .Failed { .. }
             assert repl.evaluate(mut s, "1 + 2")? == .Value { printed: "", text: "3", type_name: "u64" }
             assert s.entries().len() == 2
+            let _ = repl.evaluate(mut s, "struct Hidden { n: u64 }")?
+            assert repl.evaluate(mut s, "let hs: Vec<Hidden> = []")? == .Quiet("")
+            assert repl.evaluate(mut s, "hs.push(Hidden { n: 1 })")? == .Quiet("")
+            assert repl.evaluate(mut s, "hs.len()")? == .Value { printed: "", text: "1", type_name: "u64" }
+            assert s.entries().len() == 6
         }
     }
 }
