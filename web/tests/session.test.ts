@@ -64,3 +64,10 @@ test("markdown: inputs and answers, in a fence that code can't close", () => {
     '````blood\nblood> "```"\nhi\n"```" : str\nblood> nope\nerror unbound\n````\n\n[Run it in the Blood REPL](https://x/#s=a) (Blood 0.0.22)\n',
   );
 });
+
+test("a film: counted instead of written out, and not run again after a crash", () => {
+  const film = said("value", "40 20 120\u0006\u00050\u00070 0 0 1 hi\u0006", "screen.Film");
+  const played = { src: "screen.play(2, start(), step, draw)", answer: film };
+  expect(matters(played)).toBe(false);
+  expect(markdown([played], "https://x/#s=a", "1")).toContain("draw)\n2 frames : screen.Film\n");
+});

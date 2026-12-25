@@ -1,0 +1,78 @@
+/// The panel beside the browser's REPL: plays an app written with Blood's own `tui`.
+///
+///     screen.play(32, start(), step, draw)
+///     screen.play(32, start(), step, draw, .{ ms: 60, cols: 20, rows: 10 })
+///
+/// Part of the library that build.sh prepares. The page knows a `Film` by its type (src/film.ts reads it).
+namespace screen
+
+@derive(Copy)
+pub struct Options {
+    /// How long the page shows each frame, and how far the app's clock moves between two.
+    ms: u64 = 120
+    cols: u16 = 40
+    rows: u16 = 20
+}
+
+/// Frames ready to play. Shown, it's what the page reads: the size and pace, then each frame's rows that
+/// changed. Control characters, which `tui` never paints, keep the parts apart.
+pub struct Film { options: Options, frames: Vec<str> }
+
+impl std.Show for Film {
+    fn show(f: Film, mut s: str) {
+        s.push("${f.options.cols} ${f.options.rows} ${f.options.ms}")
+        for frame in f.frames { s.push("\u{6}$frame") }
+    }
+}
+
+/// Draws `state`, has `step` change it, and so on until there are `frames` drawings. The limits are the page's.
+pub fn play<S: std.Storable, Msg: std.Storable>(frames: u64, move state: S, step: |mut S| -> (), draw: |S, mut tui.View<Msg>| -> (), options: Options = Options {}) -> Film
+    requires options.ms >= 20 && options.ms <= 10_000
+    requires options.cols >= 1 && options.cols <= 200
+    requires options.rows >= 1 && options.rows <= 100
+{
+    let caps = terminal.caps_for_env("xterm-256color", "truecolor", .None, .None, false)
+    let app = tui.Runtime.new<Msg>(options.cols, options.rows, ui.tokens.Theme.Dark, caps, tui.RunConfig {})
+    let film = Film { options, frames: [] }
+    let shown = Vec.filled(options.rows.to_u64(), "")
+    for i in 0..frames {
+        if i > 0 { step(mut state) }
+        // `tui` could also write what a terminal gets, but interpreted that takes 80 MB a frame.
+        app.paint_with_canvas(i * options.ms * 1_000_000, |mut v: tui.View<Msg>| { draw(state, mut v) }, |_, _, mut _| { })
+        let frame = ""
+        for y in 0..options.rows.to_u64() {
+            let now = row(app.grid, y)
+            if now == shown[y] { continue }
+            frame.push("\u{5}$y$now")
+            shown[y] = move now
+        }
+        film.frames.push(move frame)
+    }
+    film
+}
+
+/// A row as runs of cells that look the same: attributes, the two colours and the width, then the text.
+///
+/// Reads the grid's two lanes and builds a `str`: the interpreter frees that as it goes, but keeps every struct
+/// and buffer until the program ends.
+priv fn row(g: terminal.Grid, y: u64) -> str {
+    let out = ""
+    let style = std.u64.MAX
+    let colours = 0u64
+    let start = y * g.cols
+    for x in 0..g.cols {
+        let a = g.next_a.get(start + x)
+        let width = (a >> ui.tokens.CELL_WIDTH_SHIFT) & ui.tokens.CELL_WIDTH_MASK
+        // The cell that a wide character also covers.
+        if width == 0 { continue }
+        let b = g.next_b.get(start + x)
+        if a >> 32 != style || b != colours {
+            style = a >> 32
+            colours = b
+            out.push("\u{7}${style & 0xffff} ${b & 0xffff_ffff} ${b >> 32} $width ")
+        }
+        let glyph = (a & 0xffff_ffff).to_u32()
+        if terminal.is_pooled_glyph(glyph) { out.push(terminal.cell_text(g, x, y)) } else { out.push_scalar(glyph) }
+    }
+    out
+}

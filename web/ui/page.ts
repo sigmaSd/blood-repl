@@ -2,7 +2,11 @@
 
 import { type FromWorker, INPUT_MAX, mailbox, MAILBOX_BYTES } from "../src/messages.ts";
 import { type Answer, type Entry, live, markdown, matters, pack, unpack } from "../src/session.ts";
+import { FILM, length } from "../src/film.ts";
 import { completion, quoted, tokens, unfinished } from "../src/text.ts";
+
+import life from "./life.txt?raw";
+import * as panel from "./panel.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const log = $("log"),
@@ -15,6 +19,7 @@ const BLOOD = "0.0.22";
 
 /** The example buttons: inputs, cut at `---`. */
 const TRIES: Record<string, string> = {
+  "Game of Life": life.trim(),
   "A contract": "fn half(x: u64) -> u64\n    requires x % 2 == 0\n{ x / 2 }\n---\nhalf(42)\n---\nhalf(7)",
   JSON: '@derive(std.Json, Show) struct User { name: str, age: u64 = 18 }\n---\nstd.json.decode<User>("{\\"name\\": \\"Ada\\"}")?',
   "A race":
@@ -55,6 +60,15 @@ function draw(r: Answer, on: HTMLElement) {
   if (r.printed) show(el("pre", "", r.printed.replace(/\n$/, "")), on);
   switch (r.kind) {
     case "value": {
+      if (r.type_name === FILM) {
+        const button = el("button", "play", "Play");
+        button.onclick = (e) => {
+          e.stopPropagation(); // the transcript would give the input the focus, and a phone its keyboard
+          panel.play(r.text);
+        };
+        show(el("pre", "", `${length(r.text)} `, el("span", "of", `: ${r.type_name} `), button), on);
+        break;
+      }
       const text = r.type_name === "str" ? quoted(r.text) : r.text;
       show(el("pre", "", coloured(text), el("span", "of", `${text ? " " : ""}: ${r.type_name}`)), on);
       break;
@@ -103,17 +117,21 @@ function add({ src, answer }: Entry): Shown {
 function settle(entry: Shown, { kind, printed, text, type_name }: Answer) {
   entry.answer = { kind, printed, text, type_name };
   draw(entry.answer, entry.on);
+  if (type_name === FILM && kind === "value" && panel.play(text)) {
+    // The panel took some of the transcript's room.
+    log.scrollTop = log.scrollHeight;
+  }
 }
 
 const opened = location.hash;
-/** Kept for this tab only, so that two tabs don't overwrite each other, and apart for each link, so that opening
- *  one doesn't replace what you were doing. */
-const KEPT = `session${opened}`;
+/** Where the session is kept: for this tab only, so that two tabs don't overwrite each other, and apart for each
+ *  link, so that opening one doesn't replace what you were doing. Clearing a link's page gives it a place of its own. */
+let kept = (history.state as { kept?: string } | null)?.kept ?? `session${opened}`;
 
 function keep() {
   session = live(session);
   try {
-    sessionStorage.setItem(KEPT, JSON.stringify(session.map(({ src, answer }) => ({ src, answer }))));
+    sessionStorage.setItem(kept, JSON.stringify(session.map(({ src, answer }) => ({ src, answer }))));
   } catch {
     // Too big for the browser, or storage is off: a reload then brings back less.
   }
@@ -128,7 +146,7 @@ function restore() {
 }
 
 async function open() {
-  const entries = JSON.parse(sessionStorage.getItem(KEPT) ?? "[]") as Entry[];
+  const entries = JSON.parse(sessionStorage.getItem(kept) ?? "[]") as Entry[];
   if (entries.length || !opened.startsWith("#s=")) {
     for (const entry of entries) add(entry);
     restore();
@@ -180,6 +198,44 @@ $("copy").onclick = () =>
     async () => markdown(session, await link(), BLOOD),
     () => "Copied as Markdown",
   );
+
+/** What says that the page was cleared, until the next input. */
+let cleared: HTMLElement | undefined;
+
+$("clear").onclick = () => {
+  const before = { session, kept, url: location.href, shown: [...log.childNodes] };
+  session = [];
+  names = [];
+  queue.length = restoring = 0;
+  if (location.hash) {
+    kept = `session ${Date.now()}`;
+    history.replaceState({ kept }, "", "/");
+  }
+  keep();
+  panel.close();
+  // A new compiler rather than `:reset`: it stops what is running, and gives back the memory an app took.
+  if (phase === "ready") {
+    worker.onmessage = null;
+    worker.terminate();
+    busy = undefined;
+    start();
+  }
+  const undo = el("button", "play", "Undo");
+  undo.onclick = (e) => {
+    e.stopPropagation(); // see Play
+    ({ session, kept } = before);
+    history.replaceState(before.url.includes("#") ? null : history.state, "", before.url);
+    cleared = undefined;
+    log.replaceChildren(...before.shown);
+    log.scrollTop = log.scrollHeight;
+    restore();
+    keep();
+    next();
+  };
+  cleared = el("pre", "note", "Cleared. ", undo);
+  log.replaceChildren(cleared);
+  undo.focus();
+};
 
 // ---- the worker ----
 
@@ -290,6 +346,8 @@ function next(took?: number) {
 }
 
 function run(inputs: string[]) {
+  cleared?.remove();
+  cleared = undefined;
   for (const src of inputs) queue.push({ entry: add({ src }), again: false });
   keep();
   log.scrollTop = log.scrollHeight;
@@ -396,7 +454,7 @@ show(
   el(
     "pre",
     "note",
-    "Type an expression or a definition, or pick an example. The first visit downloads the compiler, about 40 MB.",
+    "Type an expression or a definition, or pick an example. The first visit downloads the compiler, about 50 MB.",
   ),
 );
 await open();

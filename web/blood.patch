@@ -36,6 +36,79 @@ index 2761b3e..7cb9ee3 100644
          Batch { name: "rewrite-tests", marks: [.Test, .Leaf], include: ["compiler/rewrite/*_tests.blood"] }
          Batch { name: "find-tests", marks: [.Test, .Leaf], include: ["compiler/find/*_tests.blood"] }
          Batch { name: "resolve-group-tests", marks: [.Test, .Leaf], include: ["compiler/resolve/resolve_fixture_tests.blood"] }
+diff --git a/pkg/terminal/draw.blood b/pkg/terminal/draw.blood
+index 60f6293..e913504 100644
+--- a/pkg/terminal/draw.blood
++++ b/pkg/terminal/draw.blood
+@@ -319,6 +319,10 @@ priv fn tg_put_ascii(mut g: Grid, x: u64, row: u64, s: str, from: u64, to: u64,
+         let start: u64 = row * cols
+         let s_base: u64 = from + (lo - x)
+         let len: u64 = hi - lo
++        if tg_interpreted() {
++            for k in 0..len { tg_put_w1_in_clip(mut g, lo + k, row, s.byte(s_base + k).to_u64() | style_a, pb) }
++            return
++        }
+         let dirty: bool = {
+             let na: [u64] = std.buf.slice_mut<u64>(mut g.next_a, start, start + cols)
+             let nb: [u64] = std.buf.slice_mut<u64>(mut g.next_b, start, start + cols)
+@@ -597,7 +601,7 @@ pub fn fill_rect(mut g: Grid, r: ui.tokens.Area, ch: std.text.Char, style: Style
+                 let base: u64 = row * g.cols
+                 let l_dirty: bool = tg_blank_wide_left(mut g, base, x0)
+                 let r_dirty: bool = tg_blank_wide_right(mut g, base, x1 - 1, g.cols)
+-                let span_dirty: bool = {
++                let span_dirty: bool = if tg_interpreted() { tg_set_cells(mut g, base + x0, base + x1, new_a, new_b) } else {
+                     let na: [u64] = std.buf.slice_mut<u64>(mut g.next_a, base + x0, base + x1)
+                     let nb: [u64] = std.buf.slice_mut<u64>(mut g.next_b, base + x0, base + x1)
+                     if span_len <= na.len && span_len <= nb.len {
+diff --git a/pkg/terminal/grid.blood b/pkg/terminal/grid.blood
+index 875f12f..6eb367d 100644
+--- a/pkg/terminal/grid.blood
++++ b/pkg/terminal/grid.blood
+@@ -13,6 +13,22 @@ namespace terminal;
+ 
+ priv fn tg_make_u64_buf(len: u64, init: u64) -> buf<u64> { std.buf.filled<u64>(len, init) }
+ 
++/// Whether this runs in Blood's interpreter, where taking a mutable slice copies the whole buffer and the copy
++/// stays until the program ends. The cell loops then write in place, one cell at a time.
++@inline
++priv fn tg_interpreted() -> bool { std.perf.steps() != 0u64 }
++
++/// Writes `a` and `b` into cells `start..end`; answers whether that changed any.
++priv fn tg_set_cells(mut g: Grid, start: u64, end: u64, a: u64, b: u64) -> bool {
++    let diff: u64 = 0
++    for i in start..end {
++        diff = diff | (g.next_a.get(i) ^ a) | (g.next_b.get(i) ^ b)
++        g.next_a.set(i, a)
++        g.next_b.set(i, b)
++    }
++    diff != 0
++}
++
+ /// Capacity threshold above which `resize` replaces its four cell lanes when fewer than a quarter
+ /// of the tracked slots are needed, preventing a transient huge grid from pinning memory.
+ priv const TG_CELL_SHRINK_MIN: u64 = 8192u64;
+@@ -204,7 +220,7 @@ pub fn clear(mut g: Grid) {
+         if g.painted.get(r) != g.generation { continue }
+         let start: u64 = r * cols
+         let end: u64 = start + cols
+-        let changed: bool = {
++        let changed: bool = if tg_interpreted() { tg_set_cells(mut g, start, end, BLANK_A, BLANK_B) } else {
+             let na: [u64] = std.buf.slice_mut<u64>(mut g.next_a, start, end)
+             let nb: [u64] = std.buf.slice_mut<u64>(mut g.next_b, start, end)
+             if cols <= na.len && cols <= nb.len {
+diff --git a/std/rt/str.blood b/std/rt/str.blood
+index 8b1bb3a..5ba0d0e 100644
+--- a/std/rt/str.blood
++++ b/std/rt/str.blood
+@@ -633,6 +633,8 @@ pub fn str_with_capacity(cap: u64, site: u64) -> str {
+ @inline
+ @overflow(wrap)
+ pub fn str_clear(mut s: str) {
++    // The interpreter's strings have no address, so there is no block to keep.
++    if std.perf.steps() != 0u64 { s = ""; return }
+     let cell: std.sync.Atomic<[u64; 3]> = std.sync.Atomic.new<[u64; 3]>([0u64, 0u64, 0u64]);
+     let place: u64 = atomic_addr<[u64; 3]>(cell);
+     cell_store_at<str>(place, move s);
 diff --git a/workspace.blood b/workspace.blood
 index 2c2c0b0..7bb7cb5 100644
 --- a/workspace.blood

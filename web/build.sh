@@ -44,9 +44,18 @@ def with_stack_pointer(b):
         i = at + size
     raise SystemExit("no export section")
 names = (here / "std.list").read_text().split()
-library = "\x02".join(f"{n}\x01{(std / n).read_text()}" for n in names).encode()
+files = [(n, std / n) for n in names]
+# Blood's terminal UI and what it needs, for screen.blood. In here they are part of `std`, so programs can use them
+# without declaring packages.
+for package in "ansi", "fuzzy", "ui/doc", "ui/tokens", "terminal", "tui":
+    for file in sorted((std.parent / "pkg" / package).rglob("*.blood")):
+        if file.name != "package.blood" and not file.name.endswith("_tests.blood"):
+            files.append((str(file.relative_to(std.parent / "pkg")), file))
+files.append(("screen/screen.blood", here / "screen.blood"))
+library = "\x02".join(f"{n}\x01{file.read_text()}" for n, file in files).encode()
 # Programs to check now, so that a visitor's first ones are quick. Each new kind of code adds to the download.
 tries = (here / "tries.txt").read_text().split("\n---\n")
+tries += (here / "ui/life.txt").read_text().split("\n---\n")  # the example app, which also prepares `tui`
 library += "".join(f"\x02\x01{t}" for t in tries).encode()
 wasm = with_stack_pointer((here / "repl.wasm").read_bytes())
 scratch = std.parent / ".blood"

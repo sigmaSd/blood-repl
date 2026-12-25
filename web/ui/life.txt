@@ -1,0 +1,44 @@
+struct World { cells: Vec<bool>, age: u64 }
+---
+fn start() -> World {
+    let cells = Vec.filled(256, false)
+    // Two gliders, half a world apart: the picture repeats every 32 steps.
+    for i in [1u64, 18, 32, 33, 34] {
+        cells[i] = true
+        cells[i + 136] = true
+    }
+    World { cells, age: 0 }
+}
+---
+fn around(w: World, x: u64, y: u64) -> u64 {
+    let n = 0u64
+    // The world wraps around: 15 more is one less.
+    for dy in [15u64, 0, 1] {
+        for dx in [15u64, 0, 1] {
+            if (dx != 0 || dy != 0) && w.cells[(y + dy) % 16 * 16 + (x + dx) % 16] { n += 1 }
+        }
+    }
+    n
+}
+---
+fn step(mut w: World) {
+    let next: Vec<bool> = []
+    for i in 0u64..256 {
+        let n = around(w, i % 16, i / 16)
+        next.push(n == 3 || (n == 2 && w.cells[i]))
+    }
+    w.cells = move next
+    w.age += 1
+}
+---
+fn draw(w: World, mut v: tui.View<()>) {
+    v.col(tui.Box { padding: .all(1) }) { mut v =>
+        v.text("Game of Life, step ${w.age}", .{ bold: true })
+        for y in 0u64..16 {
+            let row = [if w.cells[y * 16 + x] { "██" } else { "· " } for x in 0u64..16]
+            v.text(std.text.join(row, ""), .{ foreground: tui.Color.rgb(255, 90, 104) })
+        }
+    }
+}
+---
+screen.play(32, start(), step, draw)

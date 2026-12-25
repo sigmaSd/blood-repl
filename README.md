@@ -5,9 +5,11 @@ browser with Blood's own compiler as WebAssembly.
 
 [![The browser version, click to try it](web/ui/public/shots/web.png)](https://blood-repl.sigmasd.workers.dev)
 
-**Try it:** https://blood-repl.sigmasd.workers.dev (the first visit downloads 40 MB)
+**Try it:** https://blood-repl.sigmasd.workers.dev (the first visit downloads 50 MB)
 
 ![The terminal version](web/ui/public/shots/terminal.png)
+
+![Game of Life, drawn with Blood's `tui` and playing beside the REPL](web/ui/public/shots/life.png)
 
 ## Features
 
@@ -16,6 +18,7 @@ browser with Blood's own compiler as WebAssembly.
 - Highlighting, multi-line input, Tab completion and history
 - In the terminal: property tests, Blood's packages (`:add regex`), `:save`, `:load`, and WebAssembly export (`:wasm`)
 - In the browser: share a session as a link, or copy it as Markdown; nothing you type leaves the page
+- In the browser: play apps written with Blood's own `tui` beside the REPL, with `screen.play`
 
 ## Build
 

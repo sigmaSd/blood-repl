@@ -60,11 +60,103 @@ header button {
 #share {
   margin-left: auto;
 }
+/* Only when there is something to clear. */
+body:not(:has(.entry)) #clear {
+  display: none;
+}
+[hidden] {
+  display: none !important;
+}
+#work {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  background: var(--well);
+  border-radius: 12px 12px 0 0;
+  overflow: hidden;
+}
+#panel {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 12px 4px 12px 12px;
+  border-left: 1px solid var(--line);
+  overflow: auto;
+}
+#screen {
+  /* smaller when the app asked for many columns or rows, so that all of it fits */
+  --room: min(56vw, 540px);
+  --height: calc(100dvh - 300px);
+  font: 14px/1.25 var(--mono);
+  font-size: min(14px, calc(var(--room) / var(--cols) / 0.62), calc(var(--height) / var(--rows) / 1.25));
+  flex: none;
+  position: relative;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  white-space: pre;
+  width: calc(var(--cols) * 1ch);
+  background: #0f1216;
+  border-radius: 6px;
+  overflow: hidden;
+}
+#screen div {
+  height: 1.25em;
+}
+#screen span {
+  display: inline-block;
+  height: 1.25em;
+  vertical-align: top;
+}
+#screen .wide {
+  width: 2ch;
+  overflow: hidden;
+}
+#screen .full {
+  background: currentcolor;
+}
+#screen.paused::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 65%);
+}
+#screen.paused::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset: 0 0 0 4px;
+  margin: auto;
+  width: 18px;
+  height: 22px;
+  background: var(--ink);
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+}
+#close {
+  flex: none;
+  width: 36px;
+  min-height: 36px;
+  padding: 0;
+  background: none;
+  color: var(--quiet);
+  font-size: 22px;
+  line-height: 1;
+}
+#close:hover {
+  color: var(--ink);
+}
+.play {
+  min-height: 28px;
+  font-size: 13px;
+}
 main {
   flex: 1;
   overflow-y: auto;
-  background: var(--well);
-  border-radius: 12px 12px 0 0;
   padding: 16px;
   font: 15px/1.55 var(--mono);
   outline: none;
@@ -242,9 +334,36 @@ a {
 #input:focus-visible {
   outline: none;
 }
+/* No room for two columns: the app goes above the transcript, which keeps at least a third of the height. */
+@media (max-width: 800px) {
+  #work {
+    flex-direction: column-reverse;
+  }
+  #panel {
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    max-height: 66%;
+    justify-content: center;
+    /* as much on the left as the button takes on the right */
+    padding-left: 44px;
+  }
+  #screen {
+    --room: calc(100vw - 124px);
+    --height: 40dvh;
+  }
+}
 @media (max-width: 600px) {
   header p {
     display: none;
+  }
+  header {
+    gap: 6px;
+  }
+  header button {
+    padding-inline: 10px;
+  }
+  h1 {
+    font-size: 19px;
   }
   main {
     padding: 12px;

@@ -81,6 +81,7 @@ priv fn interpreted(mut l: Loaded, source: str) -> repl.Report needs { std.sys.F
     let out = answer(mut l, source, MAX_STEPS) catch {
         Refusal { text } => return repl.Report { refusals: [repl.Refusal { why: text }] }
         Trapped { text } => {
+            if text.contains("VM byte cap spent") { return failed("", "it used too much memory, so it was stopped") }
             if text.starts_with("the interpreter can't") { return failed("", "this needs machine code, which only the terminal version runs") }
             return failed("", if text.starts_with("step_budget_exceeded") { "it ran for too long, so it was stopped" } else { text })
         }

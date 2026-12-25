@@ -2,6 +2,7 @@
 // shared link holds and Copy writes out. Pure, so tests/session.test.ts runs it without a browser.
 
 import type { Reply } from "./messages.ts";
+import { FILM, length } from "./film.ts";
 import { quoted } from "./text.ts";
 
 /** What was answered, without the names for Tab. */
@@ -22,12 +23,13 @@ export function live<T extends Entry>(entries: T[]): T[] {
  *  variable on the way, so those count; what was refused or failed left nothing, except a failed test. */
 export function matters({ src, answer }: Entry): boolean {
   if (/^:(?!undo|redo|reset)/.test(src)) return false;
+  if (answer?.type_name === FILM) return false; // slow, and it only draws
   return answer?.kind === "failed" ? /(^|\s)test\s*"/.test(src) : answer?.kind !== "error";
 }
 
 /** An answer as text, the way the terminal version prints it. */
 export function written(a: Answer): string {
-  const text = a.type_name === "str" ? quoted(a.text) : a.text;
+  const text = a.type_name === "str" ? quoted(a.text) : a.type_name === FILM ? length(a.text) : a.text;
   const said = {
     quiet: "",
     value: `${text}${text ? " " : ""}: ${a.type_name}`,

@@ -1,6 +1,6 @@
 {
   "name": "blood-repl-web",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "A REPL for the Blood language, in the browser",
   "homepage": "https://blood-repl.sigmasd.workers.dev",

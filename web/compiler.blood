@@ -17,6 +17,10 @@ pub struct Loaded {
 
 priv const STORE: str = "/store"
 
+/// What one program may allocate in all, since the interpreter keeps most of it until the end. Blood's own limit,
+/// 64 MB, is a few frames of `tui`; much more than this and a phone closes the tab.
+priv const MAX_BYTES: u64 = 1 << 29
+
 priv fn Loaded.mark(mut l: Loaded, what: str) { l.trace.push((what.clone(), std.rt.monotonic_ns())) }
 
 /// What to do with a source: check what `session.it` uses, check every definition, or link `session.it`.
@@ -286,7 +290,7 @@ priv fn linked(mut cs: blood.query.QuerySession, sites: blood.drive.ImportSites,
 pub fn answer(mut l: Loaded, source: str, max_steps: u64) -> str needs { std.sys.Fs, std.sys.Process } fails { Refusal, Trapped } {
     let m = compile(mut l, source)?
     let heap = blood.eval.heap_new()
-    let val = blood.eval.run_program(m, mut heap, blood.eval.Budget { max_steps }) catch {
+    let val = blood.eval.run_program(m, mut heap, blood.eval.Budget { max_steps, max_bytes: MAX_BYTES }) catch {
         blood.eval.Gap { what } => fail Trapped { text: "the interpreter can't run this: $what" }
         blood.eval.Trap { kind, detail, .. } => fail Trapped { text: if detail == "" { compiler.trap_name(kind) } else { "${compiler.trap_name(kind)}: $detail" } }
     }

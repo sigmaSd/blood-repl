@@ -15,8 +15,15 @@
     <p>The Blood compiler, running in this tab as WebAssembly.</p>
     <button id="share" title="Copy a link that opens this session">Share</button>
     <button id="copy" title="Copy this session as Markdown">Copy</button>
+    <button id="clear" title="Empty this page and forget the definitions">Clear</button>
   </header>
-  <main id="log" aria-live="polite" tabindex="-1"></main>
+  <div id="work">
+    <main id="log" aria-live="polite" tabindex="-1"></main>
+    <aside id="panel" aria-label="App" hidden>
+      <div id="screen" role="button" tabindex="0"></div>
+      <button type="button" id="close" aria-label="Close the app" title="Close">×</button>
+    </aside>
+  </div>
   <nav id="tries" aria-label="Examples"></nav>
   <form id="form">
     <label for="input" id="prompt">blood&gt;</label>
