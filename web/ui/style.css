@@ -54,6 +54,12 @@ header p {
   color: var(--quiet);
   font-size: 15px;
 }
+header button {
+  min-height: 36px;
+}
+#share {
+  margin-left: auto;
+}
 main {
   flex: 1;
   overflow-y: auto;
@@ -69,13 +75,15 @@ main pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.entry {
+  margin-top: 14px;
+}
 .in {
   display: flex;
   gap: 1ch;
-  margin-top: 14px;
 }
-.in:first-child {
-  margin-top: 0;
+.in pre {
+  cursor: pointer;
 }
 .in::before {
   content: "blood>";

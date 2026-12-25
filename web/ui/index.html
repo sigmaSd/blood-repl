@@ -13,6 +13,8 @@
     <img src="/drop.svg" alt="" width="28" height="28" />
     <h1>Blood REPL</h1>
     <p>The Blood compiler, running in this tab as WebAssembly.</p>
+    <button id="share" title="Copy a link that opens this session">Share</button>
+    <button id="copy" title="Copy this session as Markdown">Copy</button>
   </header>
   <main id="log" aria-live="polite" tabindex="-1"></main>
   <nav id="tries" aria-label="Examples"></nav>
@@ -39,12 +41,13 @@
       <summary>About</summary>
       <p>
         Nothing you type leaves this page. Programs are interpreted, with a simulated disk and clock and no
-        network, and one that never ends is stopped. The terminal version also has packages, property tests,
-        saved history and WebAssembly export.
+        network, and one that never ends is stopped. A shared link holds the session itself, after its #,
+        which browsers don't send to the site. The terminal version also has packages, property tests, saved
+        history and WebAssembly export.
       </p>
       <p>
-        <a href="https://github.com/anomalyco/blood">Blood</a> 0.0.22 is made by Anomaly and used under the
-        <a href="/license.txt">MIT license</a>. This page is unofficial, and
+        <a href="https://github.com/anomalyco/blood">Blood</a> <span id="blood"></span> is made by Anomaly and
+        used under the <a href="/license.txt">MIT license</a>. This page is unofficial, and
         <a href="https://github.com/sigmaSd/blood-repl">its source is on GitHub</a>. Version
         <span id="version"></span>.
       </p>

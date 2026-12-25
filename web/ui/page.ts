@@ -1,6 +1,7 @@
 // The page: a transcript, an input, and a worker (worker.ts) that holds the compiler.
 
-import { type FromWorker, INPUT_MAX, mailbox, MAILBOX_BYTES, type Reply } from "../src/messages.ts";
+import { type FromWorker, INPUT_MAX, mailbox, MAILBOX_BYTES } from "../src/messages.ts";
+import { type Answer, type Entry, live, markdown, matters, pack, unpack } from "../src/session.ts";
 import { completion, quoted, tokens, unfinished } from "../src/text.ts";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -8,6 +9,9 @@ const log = $("log"),
   input = $<HTMLTextAreaElement>("input"),
   paint = $("paint"),
   state = $("state");
+
+/** The version of Blood in ui/public/data/. */
+const BLOOD = "0.0.22";
 
 /** The example buttons: inputs, cut at `---`. */
 const TRIES: Record<string, string> = {
@@ -38,41 +42,144 @@ function el(tag: string, name: string, ...parts: (Node | string)[]): HTMLElement
   return e;
 }
 
-function show(node: Node) {
+function show(node: Node, on: HTMLElement = log) {
   const near = log.scrollHeight - log.scrollTop - log.clientHeight < 120;
-  log.append(node);
+  on.append(node);
   if (near) log.scrollTop = log.scrollHeight;
 }
 
-const wrong = (label: string, text: string, name = "bad") =>
-  show(el("pre", name, el("b", "", label), ` ${text}`));
+const wrong = (label: string, text: string, on = log, name = "bad") =>
+  show(el("pre", name, el("b", "", label), ` ${text}`), on);
 
-function answer(r: Pick<Reply, "kind" | "text"> & Partial<Reply>) {
-  if (r.printed) show(el("pre", "", r.printed.replace(/\n$/, "")));
+function draw(r: Answer, on: HTMLElement) {
+  if (r.printed) show(el("pre", "", r.printed.replace(/\n$/, "")), on);
   switch (r.kind) {
     case "value": {
       const text = r.type_name === "str" ? quoted(r.text) : r.text;
-      show(el("pre", "", coloured(text), el("span", "of", `${text ? " " : ""}: ${r.type_name}`)));
+      show(el("pre", "", coloured(text), el("span", "of", `${text ? " " : ""}: ${r.type_name}`)), on);
       break;
     }
     case "type":
     case "code":
-      show(el("pre", "", coloured(r.text)));
+      show(el("pre", "", coloured(r.text)), on);
       break;
     case "defined":
     case "says":
-      show(el("pre", "note", r.text));
+      show(el("pre", "note", r.text), on);
       break;
     case "pass":
-      show(el("pre", "good", el("b", "", "pass"), ` ${r.text}`));
+      show(el("pre", "good", el("b", "", "pass"), ` ${r.text}`), on);
       break;
     case "error":
     case "failed":
-      wrong(r.kind, r.text, "bad caret");
+      wrong(r.kind, r.text, on, "bad caret");
       break;
     case "quiet":
   }
 }
+
+// ---- the session ----
+
+/** An entry, and where it shows. */
+interface Shown extends Entry {
+  on: HTMLElement;
+}
+let session: Shown[] = [];
+
+/** Shows an input at once; its answer goes under it when it has run. */
+function add({ src, answer }: Entry): Shown {
+  const typed = el("pre", "", coloured(src));
+  typed.title = "Put this back in the box";
+  typed.onclick = () => {
+    if (getSelection()?.isCollapsed) reuse(src);
+  };
+  const shown: Shown = { src, on: el("div", "entry", el("div", "in", typed)) };
+  if (answer) settle(shown, answer);
+  session.push(shown);
+  show(shown.on);
+  return shown;
+}
+
+function settle(entry: Shown, { kind, printed, text, type_name }: Answer) {
+  entry.answer = { kind, printed, text, type_name };
+  draw(entry.answer, entry.on);
+}
+
+const opened = location.hash;
+/** Kept for this tab only, so that two tabs don't overwrite each other, and apart for each link, so that opening
+ *  one doesn't replace what you were doing. */
+const KEPT = `session${opened}`;
+
+function keep() {
+  session = live(session);
+  try {
+    sessionStorage.setItem(KEPT, JSON.stringify(session.map(({ src, answer }) => ({ src, answer }))));
+  } catch {
+    // Too big for the browser, or storage is off: a reload then brings back less.
+  }
+}
+
+/** Has the compiler run again what a session it no longer holds was made of. */
+function restore() {
+  queue.push(
+    ...session.filter((e) => !e.answer || matters(e)).map((entry) => ({ entry, again: !!entry.answer })),
+  );
+  restoring = queue.filter((job) => job.again).length;
+}
+
+async function open() {
+  const entries = JSON.parse(sessionStorage.getItem(KEPT) ?? "[]") as Entry[];
+  if (entries.length || !opened.startsWith("#s=")) {
+    for (const entry of entries) add(entry);
+    restore();
+    return;
+  }
+  const shared = await unpack(opened);
+  if (!shared) return wrong("error", "this link is damaged or cut short, so there is nothing to open");
+  if (shared.blood !== BLOOD)
+    show(
+      el(
+        "pre",
+        "note",
+        `Written with Blood ${shared.blood}. This page has ${BLOOD}, so it may answer differently.`,
+      ),
+    );
+  run(shared.inputs);
+}
+
+async function link(): Promise<string> {
+  const inputs = session.map((e) => e.src);
+  return `${location.origin}/#${await pack({ blood: BLOOD, inputs })}`;
+}
+
+/** Copies what `make` answers. Safari only allows it when the copying starts during the click. */
+async function copy(make: () => Promise<string>, done: (text: string) => string) {
+  if (!session.length) {
+    state.textContent = "Nothing to copy yet: type something first";
+    return;
+  }
+  const text = make();
+  try {
+    const blob = text.then((t) => new Blob([t], { type: "text/plain" }));
+    await navigator.clipboard.write([new ClipboardItem({ "text/plain": blob })]);
+    state.textContent = done(await text);
+  } catch {
+    state.textContent = "This browser didn't allow copying, so it is shown above";
+    show(el("pre", "note", await text));
+    log.scrollTop = log.scrollHeight;
+  }
+}
+$("share").onclick = () =>
+  copy(link, (url) =>
+    url.length < 2000
+      ? "Link copied"
+      : `Link copied. It has ${url.length} characters, which some apps cut short`,
+  );
+$("copy").onclick = () =>
+  copy(
+    async () => markdown(session, await link(), BLOOD),
+    () => "Copied as Markdown",
+  );
 
 // ---- the worker ----
 
@@ -81,15 +188,23 @@ let phase: "starting" | "ready" | "failed" = "starting";
 /** What the worker was last said to be doing while it starts, and when it began this or the current input. */
 let doing = "Starting",
   since = performance.now();
-let busy = "";
 let names: string[] = [];
-const queue: string[] = [];
+
+/** An input to run. One that runs `again` was answered before, so its answer isn't shown. */
+interface Job {
+  entry: Shown;
+  again: boolean;
+}
+let busy: Job | undefined;
+const queue: Job[] = [];
+/** How many inputs the current restoring began with. */
+let restoring = 0;
 
 // A slow phone can take a while, so show that it's still going.
 setInterval(() => {
   const s = Math.round((performance.now() - since) / 1000);
   if (phase === "starting" && s > 4) state.textContent = `${doing}, ${s} s`;
-  else if (busy && s > 1) state.textContent = `Running, ${s} s`;
+  else if (busy && !busy.again && s > 1) state.textContent = `Running, ${s} s`;
 }, 1000);
 
 function start() {
@@ -109,8 +224,9 @@ function start() {
         break;
       case "reply":
         names = data.reply.names;
-        answer(data.reply);
-        busy = "";
+        if (busy && !busy.again) settle(busy.entry, data.reply);
+        busy = undefined;
+        keep();
         next(performance.now() - since);
         break;
       case "broken":
@@ -123,37 +239,50 @@ function start() {
 
 function broken(why: string) {
   worker.terminate();
-  const during = busy ? " on that input" : "";
-  busy = "";
+  const during = busy;
+  busy = undefined;
   if (phase !== "ready") {
     phase = "failed";
     state.textContent = "The compiler couldn't start";
     wrong("error", why);
     return;
   }
-  wrong("error", `the compiler crashed${during}, so it is starting again with an empty session`);
   console.error(why);
+  // A crash while restoring would come back each time, so that one starts from nothing.
+  const lost = during?.again;
+  const text = `the compiler crashed${during && !lost ? " on this input" : ""}, so it is starting again${lost ? " with an empty session" : ""}`;
+  if (during && !lost) settle(during.entry, { kind: "error", printed: "", text, type_name: "" });
+  else wrong("error", text);
+  const waiting = queue.splice(0).filter((job) => !job.again);
+  if (lost) session = waiting.map((job) => job.entry);
+  restore();
+  keep();
   start();
 }
 
 /** Runs the next input in the queue, if the compiler is free. `took` is how long the last one ran, in ms. */
 function next(took?: number) {
   if (phase !== "ready" || busy) return;
-  const src = queue.shift();
-  if (src === undefined) {
+  const job = queue.shift();
+  if (!job) {
     const time =
       took === undefined ? "" : took < 1000 ? `${Math.round(took)} ms` : `${(took / 1000).toFixed(1)} s`;
-    state.textContent = time ? `Ready, that took ${time}` : "Ready";
+    state.textContent = restoring ? "Ready, with your session" : time ? `Ready, that took ${time}` : "Ready";
+    restoring = 0;
     return;
   }
-  show(el("div", "in", el("pre", "", coloured(src))));
-  const bytes = new TextEncoder().encode(src);
+  const bytes = new TextEncoder().encode(job.entry.src);
   if (bytes.length > INPUT_MAX) {
-    answer({ kind: "error", text: "that input is too long" });
+    settle(job.entry, { kind: "error", printed: "", text: "that input is too long", type_name: "" });
     return next();
   }
-  busy = src;
-  state.textContent = "Running";
+  busy = job;
+  const left = queue.filter((other) => other.again).length;
+  if (job.again) state.textContent = `Bringing back your session, ${restoring - left} of ${restoring}`;
+  else {
+    state.textContent = "Running";
+    restoring = 0;
+  }
   since = performance.now();
   box.input.set(bytes);
   Atomics.store(box.length, 0, bytes.length);
@@ -161,7 +290,8 @@ function next(took?: number) {
 }
 
 function run(inputs: string[]) {
-  queue.push(...inputs);
+  for (const src of inputs) queue.push({ entry: add({ src }), again: false });
+  keep();
   log.scrollTop = log.scrollHeight;
   next();
 }
@@ -177,6 +307,15 @@ function fill(text: string) {
   input.value = text;
   input.setSelectionRange(text.length, text.length);
   repaint();
+}
+
+/** Puts an earlier input back in the box. What was being typed is one step down in the history. */
+function reuse(src: string) {
+  const typing = input.value.trim();
+  if (typing && past.at(-1) !== typing && !past.includes(typing)) past.push(typing);
+  at = past.length;
+  fill(src);
+  input.focus();
 }
 
 /** The textarea's text is transparent: the coloured copy under it is what shows. */
@@ -249,6 +388,9 @@ for (const [name, text] of Object.entries(TRIES)) {
 }
 
 $("version").textContent = __APP_VERSION__;
+$("blood").textContent = BLOOD;
+// The same page with another link after `#` doesn't load again by itself.
+onhashchange = () => location.reload();
 repaint();
 show(
   el(
@@ -257,6 +399,7 @@ show(
     "Type an expression or a definition, or pick an example. The first visit downloads the compiler, about 40 MB.",
   ),
 );
+await open();
 if (self.crossOriginIsolated) start();
 else {
   phase = "failed";

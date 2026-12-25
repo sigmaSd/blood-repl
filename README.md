@@ -15,7 +15,7 @@ browser with Blood's own compiler as WebAssembly.
 - Errors that point into what you typed
 - Highlighting, multi-line input, Tab completion and history
 - In the terminal: property tests, Blood's packages (`:add regex`), `:save`, `:load`, and WebAssembly export (`:wasm`)
-- In the browser: nothing you type leaves the page
+- In the browser: share a session as a link, or copy it as Markdown; nothing you type leaves the page
 
 ## Build
 
