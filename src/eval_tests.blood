@@ -99,3 +99,16 @@ test "a real compiler answers through the live engine" {
         }
     }
 }
+
+test "a type is asked of a named value, since asking `xs.pop()?` directly changes what `xs` should be" {
+    provide { repl.Engine.Scripted([], "{}") } {
+        assert repl.typing(repl.Session.new(), "xs.pop()?", "()").text.contains("let it_ =\nxs.pop()?\nlet typed_: () = it_\n")
+    }
+}
+
+test "a mismatch that names no types is asked again as an `Option`" {
+    assert repl.type_in(["type_mismatch: expected `std.Option<()>`, found `std.Option<u64>` (session.main)"], "std.Option<()>") == .Some("std.Option<u64>")
+    provide { repl.Engine.Scripted(["[check] rejected type_mismatch (session.main) at main.blood:7:18 (expr 7)"], "{}") } {
+        assert repl.type_of(repl.Session.new(), "m.get_cloned(1)")? is .Err(_)
+    }
+}

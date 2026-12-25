@@ -148,9 +148,9 @@ pub fn explain(diagnostic: str, input: str, first_line: u64) -> str {
     out
 }
 
-/// The type a deliberate mismatch gives away: "expected `()`, found `u64`".
-pub fn type_in(diagnostics: [str]) -> Option<str> {
-    let lead = "expected `()`, found `"
+/// The type a deliberate mismatch with `asked` gives away: "expected `()`, found `u64`".
+pub fn type_in(diagnostics: [str], asked: str) -> Option<str> {
+    let lead = "expected `$asked`, found `"
     for d in diagnostics {
         if (try d.find(lead)).ok() is .Some(at) {
             return .Some(before(d[at + lead.len()..], "`").replace("std.Vec<", "Vec<").replace("session.", ""))
@@ -161,16 +161,23 @@ pub fn type_in(diagnostics: [str]) -> Option<str> {
 
 /// Finds the type of `src` without running it.
 pub fn type_of(s: Session, src: str) -> Result<str, str> needs { Engine } fails { EngineError } {
-    let p = typing(s, src)
-    type_from(Engine.check(p.text)?, p, src)
+    let p = typing(s, src, "()")
+    type_from(s, Engine.check(p.text)?, p, src)?
 }
 
-/// Asks for the wrong type, so that the diagnostic names the right one.
-priv fn typing(s: Session, src: str) -> Program needs { Engine } { program(s, "let it_: () =\n", src, "") }
+/// Asks for a wrong type, so that the diagnostic names the right one. The value gets a name first: asked
+/// directly, `xs.pop()?` would have Blood look for a `Vec<()>`.
+pub fn typing(s: Session, src: str, wrong: str) -> Program needs { Engine } {
+    program(s, "let it_ =\n", src, "let typed_: $wrong = it_")
+}
 
-priv fn type_from(found: [str], p: Program, src: str) -> Result<str, str> {
+priv fn type_from(s: Session, found: [str], p: Program, src: str) -> Result<str, str> needs { Engine } fails { EngineError } {
     if found.is_empty() { return .Ok("()") }
-    if type_in(found) is .Some(t) { return .Ok(t) }
+    if type_in(found, "()") is .Some(t) { return .Ok(t) }
+    if !found[0].contains("type_mismatch") || found[0].contains("expected `") { return .Err(explain(found[0], src, p.line)) }
+    // Blood leaves both types out for an `Option` that a method returned, unless it's compared with another.
+    let again = Engine.check(typing(s, src, "Option<()>").text)?
+    if type_in(again, "std.Option<()>") is .Some(t) { return .Ok(t) }
     .Err(explain(found[0], src, p.line))
 }
 
@@ -224,10 +231,10 @@ priv fn run_value(mut s: Session, src: str) -> Outcome needs { Engine } fails { 
         flag = "$${changed_}"
     }
     // Most values can be shown without knowing their type, so an engine may run that along with the check.
-    let ask = typing(s, src)
+    let ask = typing(s, src, "()")
     let untyped = program(s, "${look}let shown_ = std.text.show(\n", src, ")\n${changed}std.sys.Stdio.write_out(\"\\u{2}$flag:$${shown_}\")?")
     let (found, guess) = Engine.check_and_run(ask.text, untyped.text)?
-    let type_text = match type_from(found, ask, src) {
+    let type_text = match type_from(s, found, ask, src)? {
         .Ok(t) => t,
         .Err(why) => return .Refused(why),
     }
