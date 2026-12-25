@@ -23,7 +23,8 @@ export interface Reply {
 export type FromWorker =
   | { is: "progress"; text: string }
   | { is: "ready" }
-  | { is: "reply"; reply: Reply }
+  /** `memory` is what the compiler holds by now, in bytes. It never gives any back. */
+  | { is: "reply"; reply: Reply; memory: number }
   | { is: "broken"; why: string };
 
 /** public/data/manifest.json, written by build.sh: each part is one gzip stream, cut into files. */

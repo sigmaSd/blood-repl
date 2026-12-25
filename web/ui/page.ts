@@ -213,12 +213,15 @@ $("clear").onclick = () => {
   }
   keep();
   panel.close();
-  // A new compiler rather than `:reset`: it stops what is running, and gives back the memory an app took.
   if (phase === "ready") {
-    worker.onmessage = null;
-    worker.terminate();
-    busy = undefined;
-    start();
+    // Only a new compiler stops what is running and gives back the memory an app took. Otherwise a reset will do:
+    // a private window doesn't keep the compiler, and would download it again.
+    if (busy || memory > MEMORY_MAX) renew();
+    else {
+      queue.push({ entry: { src: ":reset", on: el("div", "") }, again: true });
+      remembers = true;
+      next();
+    }
   }
   const undo = el("button", "play", "Undo");
   undo.onclick = (e) => {
@@ -255,6 +258,12 @@ let busy: Job | undefined;
 const queue: Job[] = [];
 /** How many inputs the current restoring began with. */
 let restoring = 0;
+/** What the compiler held after its last answer, in bytes, and how much is worth starting a new one for. It begins
+ *  with about 400 MB. */
+let memory = 0;
+const MEMORY_MAX = 700e6;
+/** Whether an `:undo` in this compiler could bring back what Clear removed. */
+let remembers = false;
 
 // A slow phone can take a while, so show that it's still going.
 setInterval(() => {
@@ -265,6 +274,8 @@ setInterval(() => {
 
 function start() {
   phase = "starting";
+  memory = 0;
+  remembers = false;
   since = performance.now();
   state.textContent = doing = "Starting";
   const shared = new SharedArrayBuffer(MAILBOX_BYTES);
@@ -280,7 +291,8 @@ function start() {
         next();
         break;
       case "reply":
-        names = data.reply.names;
+        ({ names } = data.reply);
+        ({ memory } = data);
         if (busy && !busy.again) settle(busy.entry, data.reply);
         busy = undefined;
         keep();
@@ -292,6 +304,16 @@ function start() {
   };
   worker.onerror = (e) => broken(e.message);
   worker.postMessage(shared);
+}
+
+/** Puts a new compiler in the place of this one, with the session. */
+function renew() {
+  worker.onmessage = null;
+  worker.terminate();
+  busy = undefined;
+  queue.length = 0;
+  restore();
+  start();
 }
 
 function broken(why: string) {
@@ -335,8 +357,9 @@ function next(took?: number) {
   }
   busy = job;
   const left = queue.filter((other) => other.again).length;
-  if (job.again) state.textContent = `Bringing back your session, ${restoring - left} of ${restoring}`;
-  else {
+  if (job.again && restoring)
+    state.textContent = `Bringing back your session, ${restoring - left} of ${restoring}`;
+  else if (!job.again) {
     state.textContent = "Running";
     restoring = 0;
   }
@@ -349,6 +372,7 @@ function next(took?: number) {
 function run(inputs: string[]) {
   cleared?.remove();
   cleared = undefined;
+  if (remembers && inputs.includes(":undo")) renew();
   for (const src of inputs) queue.push({ entry: add({ src }), again: false });
   keep();
   log.scrollTop = log.scrollHeight;

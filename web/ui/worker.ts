@@ -74,8 +74,10 @@ async function run(shared: SharedArrayBuffer) {
     },
     said(kind, said) {
       if (kind === SAID.ready) say({ is: "ready" });
-      else if (kind === SAID.answer) say({ is: "reply", reply: JSON.parse(text.decode(said)) as Reply });
-      else say({ is: "broken", why: text.decode(said) });
+      else if (kind === SAID.answer) {
+        const reply = JSON.parse(text.decode(said)) as Reply;
+        say({ is: "reply", reply, memory: compiler.memory.buffer.byteLength });
+      } else say({ is: "broken", why: text.decode(said) });
     },
   });
   compiler.blood_web_serve();
