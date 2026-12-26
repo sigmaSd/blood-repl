@@ -10,6 +10,10 @@ export interface Compiler {
   blood_web_pack(): number;
   /** Answers inputs until it gets an empty one. */
   blood_web_serve(): number;
+  /** Starts from the prepared library and answers what `blood_web_call` takes, or 0 when it was refused. */
+  blood_web_open(): bigint;
+  /** Answers one message, then returns, so the page needs neither shared memory nor isolation headers. */
+  blood_web_call(held: bigint): void;
 }
 
 /** What the compiler says: an answer (JSON), that it refused the library, or that it's ready (or packed). */

@@ -4,7 +4,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 src=${1:-$here/blood-src}
-[ -d "$src" ] || git clone --depth 1 --branch v0.0.22 https://github.com/anomalyco/blood "$src"
+[ -d "$src" ] || git clone --depth 1 --branch v0.0.23 https://github.com/anomalyco/blood "$src"
 cd "$src"
 git apply --check "$here/blood.patch" 2>/dev/null && git apply "$here/blood.patch"
 
@@ -43,8 +43,12 @@ def with_stack_pointer(b):
             return b[:i + 1] + leb(len(body)) + body + b[at + size:]
         i = at + size
     raise SystemExit("no export section")
-names = (here / "std.list").read_text().split()
-files = [(n, std / n) for n in names]
+# All of it, so that `check` answers as the real command does, down to the names it suggests.
+files = [
+    (str(f.relative_to(std)), f)
+    for f in sorted(std.rglob("*.blood"))
+    if f.name != "package.blood" and not f.name.endswith("_tests.blood")
+]
 # Blood's terminal UI and what it needs, for screen.blood. In here they are part of `std`, so programs can use them
 # without declaring packages.
 for package in "ansi", "fuzzy", "ui/doc", "ui/tokens", "terminal", "tui":
@@ -59,6 +63,7 @@ tries += (here / "ui/life.txt").read_text().split("\n---\n")  # the example app,
 library += "".join(f"\x02\x01{t}" for t in tries).encode()
 wasm = with_stack_pointer((here / "repl.wasm").read_bytes())
 scratch = std.parent / ".blood"
+scratch.mkdir(exist_ok=True)
 module, text, ready = scratch / "repl.wasm", scratch / "library.txt", scratch / "library.bin"
 module.write_bytes(wasm)
 text.write_bytes(library)

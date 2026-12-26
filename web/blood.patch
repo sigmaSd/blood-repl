@@ -1,8 +1,36 @@
+diff --git a/compiler/drive/qv2/evidence.blood b/compiler/drive/qv2/evidence.blood
+index 792cc57..eb1540a 100644
+--- a/compiler/drive/qv2/evidence.blood
++++ b/compiler/drive/qv2/evidence.blood
+@@ -1221,3 +1221,23 @@ priv fn qv2_mkdir(mut disk: blood.drive_core.Disk, dir: str) {
+         _ => Result<bool, bool>.Err { error: true }
+     }
+ }
++
++/// What `blood check` prints for sources that didn't load, and `--json`'s diagnostics, for an embedder.
++fn embedded_refusal(fault: ImportFault, delta: blood.ingest.IngestDelta) -> (str, Vec<str>) {
++    if fault is .Rejected(rows) {
++        let sorted: Vec<blood.ingest.LocatedFault> = []
++        let messages: Vec<str> = []
++        for row in qv2_sort_rejected(rows, delta) {
++            sorted.push(rows[row.index].clone())
++            messages.push(row.sort.text.clone())
++        }
++        return (qv2_import_text(.Rejected(move sorted), delta, .Compact), messages)
++    }
++    let text = qv2_import_text(fault, delta, .Compact)
++    (text.clone(), [text.trim_end().clone()])
++}
++
++/// The same for what a check found.
++fn embedded_verdict(issues: [blood.query.QueryIssue], contexts: Map<blood_core.DefId, blood.diag.DiagSpanContext>) -> (str, Vec<str>) {
++    (qv2_render_verdict(issues, .Compact, "check", contexts).text, qv2_messages(issues, contexts) ?? [])
++}
 diff --git a/compiler/eval/interp.blood b/compiler/eval/interp.blood
-index 20c9b3a..fd2d4c8 100644
+index add59ca..9a059be 100644
 --- a/compiler/eval/interp.blood
 +++ b/compiler/eval/interp.blood
-@@ -2553,6 +2553,12 @@ priv fn eval_run_traced_seeded(m: compiler.BirModule, index: Vec<Option<u32>>, e
+@@ -2563,6 +2563,12 @@ priv fn eval_run_traced_seeded(m: compiler.BirModule, index: Vec<Option<u32>>, e
      eval_run_loop(m, index, entry, args, mut h, o.hosts, mut cap, mut o.bc, mut o.clk, mut cov, mut deadline, fiber_seed)?
  }
  
@@ -16,7 +44,7 @@ index 20c9b3a..fd2d4c8 100644
  priv fn eval_run_deadline<C: EvalDeadline>(m: compiler.BirModule, index: Vec<Option<u32>>, entry: u32, args: Vec<Val>, mut h: Heap, hosts: MetaHostTable, mut cap: TraceCapture, mut bc: ByteCode, mut clk: EvalClock, mut deadline: C) -> EvalAnswer fails { Trap, Gap } {
      let cov = EdgeCoverage {}
 diff --git a/compiler/package.blood b/compiler/package.blood
-index 2761b3e..7cb9ee3 100644
+index 932545e..ff3fbc6 100644
 --- a/compiler/package.blood
 +++ b/compiler/package.blood
 @@ -8,7 +8,7 @@ Package {
@@ -28,7 +56,7 @@ index 2761b3e..7cb9ee3 100644
      batches: [
          Batch { name: "bir", include: ["compiler/bir/*.blood"], exclude: ["compiler/bir/*_tests.blood"] }
          Batch { name: "codegen", include: ["compiler/codegen/*.blood"], exclude: ["compiler/codegen/*_tests.blood"] }
-@@ -115,6 +115,7 @@ Package {
+@@ -116,6 +116,7 @@ Package {
          Batch { name: "diag-render", include: ["compiler/diag/*.blood"], exclude: ["compiler/*_tests.blood"] }
          Batch { name: "lsp", include: ["compiler/lsp/*.blood"], exclude: ["compiler/*_tests.blood"] }
          Batch { name: "drive", include: ["compiler/drive/*.blood"], exclude: ["compiler/drive/labels/*.blood", "compiler/*_tests.blood"] }
@@ -37,7 +65,7 @@ index 2761b3e..7cb9ee3 100644
          Batch { name: "find-tests", marks: [.Test, .Leaf], include: ["compiler/find/*_tests.blood"] }
          Batch { name: "resolve-group-tests", marks: [.Test, .Leaf], include: ["compiler/resolve/resolve_fixture_tests.blood"] }
 diff --git a/pkg/terminal/draw.blood b/pkg/terminal/draw.blood
-index 60f6293..e913504 100644
+index 679029d..bc5ca8e 100644
 --- a/pkg/terminal/draw.blood
 +++ b/pkg/terminal/draw.blood
 @@ -319,6 +319,10 @@ priv fn tg_put_ascii(mut g: Grid, x: u64, row: u64, s: str, from: u64, to: u64,
@@ -51,7 +79,7 @@ index 60f6293..e913504 100644
          let dirty: bool = {
              let na: [u64] = std.buf.slice_mut<u64>(mut g.next_a, start, start + cols)
              let nb: [u64] = std.buf.slice_mut<u64>(mut g.next_b, start, start + cols)
-@@ -597,7 +601,7 @@ pub fn fill_rect(mut g: Grid, r: ui.tokens.Area, ch: std.text.Char, style: Style
+@@ -595,7 +599,7 @@ pub fn fill_rect(mut g: Grid, r: ui.tokens.Area, ch: std.text.Char, style: Style
                  let base: u64 = row * g.cols
                  let l_dirty: bool = tg_blank_wide_left(mut g, base, x0)
                  let r_dirty: bool = tg_blank_wide_right(mut g, base, x1 - 1, g.cols)
@@ -59,12 +87,12 @@ index 60f6293..e913504 100644
 +                let span_dirty: bool = if tg_interpreted() { tg_set_cells(mut g, base + x0, base + x1, new_a, new_b) } else {
                      let na: [u64] = std.buf.slice_mut<u64>(mut g.next_a, base + x0, base + x1)
                      let nb: [u64] = std.buf.slice_mut<u64>(mut g.next_b, base + x0, base + x1)
-                     if span_len <= na.len && span_len <= nb.len {
+                     if span_len <= na.len() && span_len <= nb.len() {
 diff --git a/pkg/terminal/grid.blood b/pkg/terminal/grid.blood
-index 875f12f..6eb367d 100644
+index d17fe08..5be4286 100644
 --- a/pkg/terminal/grid.blood
 +++ b/pkg/terminal/grid.blood
-@@ -13,6 +13,22 @@ namespace terminal;
+@@ -13,6 +13,22 @@ namespace terminal
  
  priv fn tg_make_u64_buf(len: u64, init: u64) -> buf<u64> { std.buf.filled<u64>(len, init) }
  
@@ -86,7 +114,7 @@ index 875f12f..6eb367d 100644
 +
  /// Capacity threshold above which `resize` replaces its four cell lanes when fewer than a quarter
  /// of the tracked slots are needed, preventing a transient huge grid from pinning memory.
- priv const TG_CELL_SHRINK_MIN: u64 = 8192u64;
+ priv const TG_CELL_SHRINK_MIN: u64 = 8192
 @@ -204,7 +220,7 @@ pub fn clear(mut g: Grid) {
          if g.painted.get(r) != g.generation { continue }
          let start: u64 = r * cols
@@ -95,7 +123,7 @@ index 875f12f..6eb367d 100644
 +        let changed: bool = if tg_interpreted() { tg_set_cells(mut g, start, end, BLANK_A, BLANK_B) } else {
              let na: [u64] = std.buf.slice_mut<u64>(mut g.next_a, start, end)
              let nb: [u64] = std.buf.slice_mut<u64>(mut g.next_b, start, end)
-             if cols <= na.len && cols <= nb.len {
+             if cols <= na.len() && cols <= nb.len() {
 diff --git a/std/rt/str.blood b/std/rt/str.blood
 index 8b1bb3a..5ba0d0e 100644
 --- a/std/rt/str.blood

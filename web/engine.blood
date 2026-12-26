@@ -133,3 +133,24 @@ pub layer Browser(move compiler: u64): repl.Engine needs { std.sys.Fs, std.sys.P
 pub fn respond(compiler: u64, mut s: repl.Session, src: str) -> str needs { std.sys.Fs, std.sys.Process } {
     provide { Browser(compiler) } { repl.respond(mut s, src) }
 }
+
+/// The simulated disk in the `std.hot` box `disk`, so that it outlives one call from the page.
+pub layer KeptDisk(move disk: u64): std.sim.Disk {
+    fn run(op: std.sim.SimOp) -> std.sim.SimOut fails { std.sys.IoError } {
+        let ran: Result<std.sim.SimOut, std.sys.IoError> = std.hot.with_box_mut(disk, |mut d: std.sim.SimFs| -> Result<std.sim.SimOut, std.sys.IoError> { try std.sim.sim_fs_run(mut d, op) })
+        match move ran { .Ok(out) => out, .Err(e) => fail e }
+    }
+    fn crash(_seed: u64) {}
+    fn crash_from(mut _t: std.Tape) {}
+    fn faults(_f: std.sim.SimFsFaults) {}
+    fn faults_from(mut _t: std.Tape, _max_eio_op: u64, _max_space: u64) {}
+}
+
+pub fn new_disk() -> u64 { std.hot.box_new(std.sim.sim_fs(std.sim.SimFsFaults { eio_at: 0, space: 0 })) }
+
+/// `report` with the compiler in the box `compiler`.
+pub fn report_boxed(compiler: u64, files: [(str, str)]) -> Report needs { std.sys.Fs, std.sys.Process } {
+    std.hot.with_box_mut(compiler, |mut l: Loaded| {
+        report(mut l, files) catch { Refusal { text } => Report { ok: false, text: "error: $text\n", diagnostics: [text] } }
+    })
+}

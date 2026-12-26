@@ -15,7 +15,7 @@ const log = $("log"),
   state = $("state");
 
 /** The version of Blood in ui/public/data/. */
-const BLOOD = "0.0.22";
+const BLOOD = "0.0.23";
 
 /** The example buttons: inputs, cut at `---`. */
 const TRIES: Record<string, string> = {

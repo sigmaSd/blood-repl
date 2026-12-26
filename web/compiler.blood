@@ -11,6 +11,8 @@ pub struct Loaded {
     priv table: blood.drive.StdNames
     /// The session's types and impls when its definitions last passed.
     priv passed: Map<blood_core.DefId, blood_core.ContentHash> = Map.new()
+    /// The files of the last program but its first, which the next one replaces.
+    priv others: Vec<str> = []
     /// What each phase took, for tuning.
     pub trace: Vec<(str, u64)> = []
 }
@@ -98,7 +100,9 @@ priv fn empty(move table: blood.drive.StdNames) -> Loaded {
     let std_meta = std_package()
     let app_meta = blood.PkgMeta {
         id: blood.PackageId.of_root("src"), trust: .User, allow_ffi: false, is_root: true,
-        is_external: false, caps: 0u32, test_caps: 0u32, root: "src", entry: "",
+        is_external: false, root: "src", entry: "", name: "session",
+        // What a package has when its `package.blood` names no `caps`.
+        caps: blood.drive_core.pkg_derived_caps(), test_caps: blood.drive_core.pkg_derived_caps(),
     }
     let names = Map.new<blood.PackageId, str>()
     names.insert(std_meta.id, "std")
@@ -147,6 +151,44 @@ pub fn load(std_files: [(str, str)]) -> Loaded needs { std.sys.Fs, std.sys.Proce
     l
 }
 
+/// What `blood check` says about a program: the text it prints, and `--json`'s `ok` and `diagnostics`.
+@derive(std.Json)
+pub struct Report { pub ok: bool, pub text: str, pub diagnostics: Vec<str> }
+
+/// Checks every definition of the package `session`, whose `files` are `(path, text)`.
+pub fn report(mut l: Loaded, files: [(str, str)]) -> Report needs { std.sys.Fs, std.sys.Process } fails { Refusal } {
+    if files.is_empty() { fail refuse("no files to check") }
+    let owner = opened(mut l)?
+    let delta = blood.ingest.IngestDelta { pkgs: l.pkgs.clone(), ops: [] }
+    replace(mut l, mut delta, files)
+    let sites = blood.drive.ImportSites {}
+    let registry = took_in(mut l, mut owner, delta, mut sites) catch {
+        e => {
+            let _ = l.state.put_session(move owner)
+            let (text, diagnostics) = blood.drive.embedded_refusal(e, delta)
+            return Report { ok: false, text, diagnostics }
+        }
+    }
+    let roots: Vec<blood_core.Product> = []
+    for entry in owner.admit_catalog() catch { _ => fail refuse("catalog") } {
+        if entry.id.hi == blood.query.LIBRARY_WRITER { continue }
+        for phase in [blood_core.Phase.Contract, .Check, .Access] { roots.push(blood.query.member_product(entry.id, phase)) }
+    }
+    if roots.is_empty() {
+        let _ = l.state.put_session(move owner)
+        return Report { ok: true, text: "ok: check\n", diagnostics: [] }
+    }
+    targeted(mut l, mut owner, registry)
+    let req = request(l)
+    req.scope = .Roots(roots)
+    let cs = blood.query.QuerySession.inspect_resident(mut l.state, move owner, req) catch { _ => fail refuse("check fault") }
+    let places = blood.drive.query_issue_contexts(mut cs, sites)
+    let (text, diagnostics) = blood.drive.embedded_verdict(cs.result.issues.view_of(), places)
+    let ok = cs.is_clean()
+    cs.into_resident(mut l.state)
+    Report { ok, text, diagnostics }
+}
+
 /// The first error in `source`, or none.
 pub fn check(mut l: Loaded, source: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
     match query(mut l, source, .Used) { .Ok(_) => .None, .Err(why) => .Some(why) }
@@ -165,53 +207,48 @@ pub fn compile(mut l: Loaded, source: str) -> compiler.BirModule needs { std.sys
     }
 }
 
-priv fn query(mut l: Loaded, source: str, goal: Goal) -> Result<Option<compiler.BirModule>, str> needs { std.sys.Fs, std.sys.Process } {
-    (try query_in(mut l, source, goal)).map_err({ move r => r.text.clone() })
-}
-
-priv fn query_in(mut l: Loaded, source: str, goal: Goal) -> Option<compiler.BirModule> needs { std.sys.Fs, std.sys.Process } fails { Refusal } {
-    l.trace = []
-    l.mark("start")
-    // A refused input leaves its session behind; the last good one is on disk.
-    let owner = match l.state.take_session(STORE) {
+/// The session's store. A refused input leaves its session behind; the last good one is on disk.
+priv fn opened(mut l: Loaded) -> blood.store_v2.Session needs { std.sys.Fs } fails { Refusal } {
+    match l.state.take_session(STORE) {
         .Some(o) => o
         .None => blood.store_v2.recover_tip(STORE) catch { _ => fail refuse("store lost") }
     }
-    l.mark("open")
-    let delta = blood.ingest.IngestDelta { pkgs: l.pkgs.clone(), ops: [.Upsert { unit: blood.ingest.SourceUnit { path: "src/main.blood", batch: "session", text: source.clone() } }] }
-    let registry: Vec<blood.drive.V2Decl> = []
-    let sites = blood.drive.ImportSites {}
-    let index = blood.query.MethodIndex { library: l.table.methods.clone() }
-    l.mark("clone")
-    let edits = blood.drive.import_query_batch(mut owner, blood.drive.QueryStd {}, delta, .WhenClean, [], 1, l.names.clone(), mut registry, mut sites, mut index, .Some(l.table.names.clone())) catch {
-        e => {
-            let _ = l.state.put_session(move owner)
-            fail Refusal { text: import_why(e, source) }
-        }
+}
+
+/// Makes `files` the whole program.
+priv fn replace(mut l: Loaded, mut delta: blood.ingest.IngestDelta, files: [(str, str)]) {
+    for path in l.others {
+        if ![f.0 == path for f in files].contains(true) { delta.ops.push(.RemoveFile { path: path.clone() }) }
     }
+    l.others = [f.0.clone() for f in files if f.0 != "src/main.blood"]
+    for (path, text) in files {
+        delta.ops.push(.Upsert { unit: blood.ingest.SourceUnit { path: path.clone(), batch: "session", text: text.clone() } })
+    }
+}
+
+/// Reads `delta` into the store, and answers what it declares.
+priv fn took_in(mut l: Loaded, mut owner: blood.store_v2.Session, delta: blood.ingest.IngestDelta, mut sites: blood.drive.ImportSites) -> Vec<blood.drive.V2Decl> needs { std.sys.Fs, std.sys.Process } fails { blood.drive.ImportFault } {
+    let registry: Vec<blood.drive.V2Decl> = []
+    let index = blood.query.MethodIndex { library: l.table.methods.clone() }
+    let edits = blood.drive.import_query_batch(mut owner, blood.drive.QueryStd {}, delta, .WhenClean, [], 1, l.names.clone(), mut registry, mut sites, mut index, .Some(l.table.names.clone()))?
     l.mark("import")
     // The batch speaks for the session alone, so the library's rows aren't its to delete.
     edits.retain(|e: blood_core.EditOp| -> bool { !(e is .DeleteDef(id) && id.hi == blood.query.LIBRARY_WRITER) })
-    let _ = blood.query.ingest_k2(mut owner, move edits) catch { _ => fail refuse("ingest fault") }
-    l.mark("ingest")
-    let found: Option<blood_core.DefId> = .None
-    let own: Vec<blood_core.DefEntry> = []
-    let catalog = owner.admit_catalog() catch { _ => fail refuse("catalog") }
-    for entry in catalog {
-        if goal is .Defined && entry.id.hi != blood.query.LIBRARY_WRITER { own.push(entry.clone()) }
-        if entry.name.label.ends_with("it") && shown(entry.name) == "session.it" { found = .Some(entry.id) }
-    }
-    let entry_id = found ?? fail refuse("no session.it")
+    let _ = blood.query.ingest_k2(mut owner, move edits) catch { _ => fail blood.drive.ImportFault.Malformed("ingest fault") }
+    registry
+}
+
+priv fn targeted(mut l: Loaded, mut owner: blood.store_v2.Session, registry: Vec<blood.drive.V2Decl>) needs { std.sys.Fs } {
     if l.target is .None {
         l.target = .Some(blood_core.packed(blood.drive.qv2_runtime(mut owner, registry, blood.query.CloseTarget { triple: "x86_64-unknown-linux-gnu", runtime: l.table.summary.runtime.clone() })))
     }
-    l.mark("catalog")
-    let prod = blood.query.member_product(entry_id, .Link)
-    let req = blood.drive.evidence_request()
+}
+
+priv fn request(l: Loaded) -> blood.query.QueryRequest {
+    let req = blank_request()
     req.cache_dir = "/cache"
     req.checkout = .None
     req.upstream = .Some(l.key)
-    req.scope = .Roots([prod])
     req.index = .Selection
     req.workers = 1
     req.mode = .Incremental
@@ -223,6 +260,41 @@ priv fn query_in(mut l: Loaded, source: str, goal: Goal) -> Option<compiler.BirM
             req.parameters.insert(blood.query.pkg_meta_key(pname), blood_core.packed(meta))
         }
     }
+    req
+}
+
+priv fn query(mut l: Loaded, source: str, goal: Goal) -> Result<Option<compiler.BirModule>, str> needs { std.sys.Fs, std.sys.Process } {
+    (try query_in(mut l, source, goal)).map_err({ move r => r.text.clone() })
+}
+
+priv fn query_in(mut l: Loaded, source: str, goal: Goal) -> Option<compiler.BirModule> needs { std.sys.Fs, std.sys.Process } fails { Refusal } {
+    l.trace = []
+    l.mark("start")
+    let owner = opened(mut l)?
+    l.mark("open")
+    let delta = blood.ingest.IngestDelta { pkgs: l.pkgs.clone(), ops: [] }
+    replace(mut l, mut delta, [("src/main.blood", source.clone())])
+    let sites = blood.drive.ImportSites {}
+    let registry = took_in(mut l, mut owner, delta, mut sites) catch {
+        e => {
+            let _ = l.state.put_session(move owner)
+            fail Refusal { text: import_why(e, source) }
+        }
+    }
+    l.mark("ingest")
+    let found: Option<blood_core.DefId> = .None
+    let own: Vec<blood_core.DefEntry> = []
+    let catalog = owner.admit_catalog() catch { _ => fail refuse("catalog") }
+    for entry in catalog {
+        if goal is .Defined && entry.id.hi != blood.query.LIBRARY_WRITER { own.push(entry.clone()) }
+        if entry.name.label.ends_with("it") && shown(entry.name) == "session.it" { found = .Some(entry.id) }
+    }
+    let entry_id = found ?? fail refuse("no session.it")
+    targeted(mut l, mut owner, registry)
+    l.mark("catalog")
+    let prod = blood.query.member_product(entry_id, .Link)
+    let req = request(l)
+    req.scope = .Roots([prod])
     let cs = blood.query.QuerySession.check_resident(mut l.state, move owner, req) catch { _ => fail refuse("check fault") }
     l.mark("check")
     let answer = linked(mut cs, sites, prod, goal is .Linked)
@@ -283,7 +355,7 @@ priv fn linked(mut cs: blood.query.QuerySession, sites: blood.drive.ImportSites,
     }
     if !link { return .Ok(.None) }
     let closed = cs.closed(prod) catch { _ => return .Err("can't close this program") }
-    .Ok(.Some(blood.drive.link_test_main(closed) catch { f => return .Err(link_why(f)) }))
+    .Ok(.Some(link_main(closed) catch { f => return .Err(link_why(f)) }))
 }
 
 /// Compiles and interprets `source`; `session.it` answers a `str`.
@@ -298,3 +370,28 @@ pub fn answer(mut l: Loaded, source: str, max_steps: u64) -> str needs { std.sys
     match val { .Str { s, .. } => s.clone(), .Bits { bits } => "$bits", _ => "" }
 }
 
+
+/// A request with nothing asked yet. Its stamps never change here, since one compiler makes and reads every answer.
+priv fn blank_request() -> blood.query.QueryRequest {
+    let fence = blood.store_v2.Store.new(7, "evidence").fence()
+    let d = blood_core.DomainDigest { space: blood_core.CacheSpace { toolchain: fence.exact, format: blood_core.CACHE_FORMAT }, policy: fence.scope }
+    blood.query.QueryRequest {
+        cache_dir: "/cache", mode: .Incremental, checkout: .None
+        domains: blood.query.StageDomains { expand: d, contract: d, check: d, access: d, emit: d, bake: d, instance: d, link: d, tests: d }
+        ban: blood.query.BanFence { space: d.space, state: .Clean, epoch: 1 }, scope: .Workspace([])
+    }
+}
+
+/// Links a closed program into one module in memory, entered at its function, for the interpreter to run.
+priv fn link_main(prog: blood.query.ClosedBundle) -> compiler.BirModule fails { blood.eval.Gap } {
+    let units: Vec<blood.link.LinkUnit> = [cu.unit.clone() for cu in prog.units]
+    let consts: Vec<blood.Baked> = [c.baked.clone() for c in prog.consts]
+    let rt: Vec<blood.link.RtBinding> = [blood.link.RtBinding { name: r.name.clone(), id: prog.units[r.unit_index].content } for r in prog.runtime]
+    let entry = match prog.entry { blood.query.BundleEntry.Main { entry_unit, .. } => prog.units[entry_unit].unit.id, _ => fail blood.eval.Gap { what: "the program has no function to enter" } }
+    try {
+        blood.link.link_bir_named(units, prog.sigs, consts, [], rt, prog.target, compiler.EntryAbi.Report, Option.Some(entry), blood.link.LinearPolicy.AllowWithProof, blood.link.UnitFaults.Refuse)?.wire.module
+    } catch {
+        compiler.BodyGap { reason } => fail blood.eval.Gap { what: reason }
+        _ => fail blood.eval.Gap { what: "the program didn't link" }
+    }
+}

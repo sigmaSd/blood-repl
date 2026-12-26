@@ -62,3 +62,42 @@ pub fn serve() -> u32 {
         }
     }
 }
+
+/// What one page holds between calls: boxes with its disk, its compiler and its REPL session.
+priv struct Held { disk: u64, compiler: u64, session: u64 }
+
+@derive(std.Json)
+priv struct File { path: str, text: str }
+
+/// A message to `blood_web_call`: an input for the REPL, or files to check.
+@derive(std.Json)
+priv struct Ask { input: Option<str> = .None, check: Option<Vec<File>> = .None }
+
+/// Starts from what `blood_web_pack` made, and answers what `blood_web_call` takes, or 0 when it was refused.
+/// Unlike `blood_web_serve` it returns, so a page needs no shared memory to talk to it.
+@export("blood_web_open")
+pub fn open() -> u64 {
+    let disk = blood.web.new_disk()
+    provide { Page, blood.web.KeptDisk(disk) } {
+        provide { std.sys.SimFs, std.sys.Process.Test } {
+            let l = blood.web.restore(next_bytes()) catch { blood.web.Refusal { text } => { Page.give(1, std.bytes.of_str(text)); return 0 } }
+            std.hot.box_new(Held { disk, compiler: std.hot.box_new(move l), session: std.hot.box_new(repl.Session.new()) })
+        }
+    }
+}
+
+/// Answers one message with JSON: a `Reply` or a `Report`.
+@export("blood_web_call")
+pub fn call(held: u64) {
+    let (disk, compiler, session) = std.hot.with_box_mut(held, |mut h: Held| { (h.disk, h.compiler, h.session) })
+    provide { Page, blood.web.KeptDisk(disk) } {
+        provide { std.sys.SimFs, std.sys.Process.Test } {
+            let ask = std.json.decode<Ask>(std.text.from_utf8_lossy(next_bytes().view_of())) catch { _ => { Page.give(1, std.bytes.of_str("a message that isn't understood")); return } }
+            if ask.check is .Some(files) { Page.give(0, std.bytes.of_str(std.json.encode(blood.web.report_boxed(compiler, [(f.path.clone(), f.text.clone()) for f in files])))) }
+            if ask.input is .Some(src) {
+                let said = std.hot.with_box_mut(session, |mut s: repl.Session| { blood.web.respond(compiler, mut s, src) })
+                Page.give(0, std.bytes.of_str(said))
+            }
+        }
+    }
+}
