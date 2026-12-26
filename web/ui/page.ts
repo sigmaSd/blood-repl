@@ -1,6 +1,6 @@
 // The page: a transcript, an input, and a worker (worker.ts) that holds the compiler.
 
-import { OUTDATED } from "../src/download.ts";
+import { OUTDATED, PAUSES } from "../src/download.ts";
 import { type FromWorker, INPUT_MAX, mailbox, MAILBOX_BYTES } from "../src/messages.ts";
 import { type Answer, type Entry, live, markdown, matters, pack, unpack } from "../src/session.ts";
 import { FILM, length } from "../src/film.ts";
@@ -265,6 +265,8 @@ let memory = 0;
 const MEMORY_MAX = 700e6;
 /** Whether an `:undo` in this compiler could bring back what Clear removed. */
 let remembers = false;
+/** How many times in a row the worker's file didn't load. */
+let unloaded = 0;
 
 // A slow phone can take a while, so show that it's still going.
 setInterval(() => {
@@ -289,6 +291,7 @@ function start() {
         break;
       case "ready":
         phase = "ready";
+        unloaded = 0;
         next();
         break;
       case "reply":
@@ -303,8 +306,13 @@ function start() {
         broken(data.why);
     }
   };
-  // With no message, the worker's own file didn't load.
-  worker.onerror = (e) => broken(e.message || OUTDATED);
+  // With no message, the worker's own file didn't load, which can happen for a moment after the site is updated.
+  worker.onerror = (e) => {
+    const pause = PAUSES[unloaded++];
+    if (e.message || pause === undefined) return broken(e.message || OUTDATED);
+    const failed = worker;
+    setTimeout(() => failed === worker && start(), pause);
+  };
   worker.postMessage(shared);
 }
 

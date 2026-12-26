@@ -1,7 +1,7 @@
 // Downloads one of the site's files, for the page's worker (../ui/worker.ts).
 
 /** Pauses before each new try, in ms: right after an update, a new file can be missing for a few seconds. */
-const PAUSES = [500, 1500, 4000];
+export const PAUSES = [500, 1500, 4000];
 
 export const OUTDATED = "This page may be older than the site. Reload it to get the current version.";
 
