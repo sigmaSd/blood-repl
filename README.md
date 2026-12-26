@@ -22,13 +22,13 @@ browser with Blood's own compiler as WebAssembly.
 
 ## Build
 
-The terminal version needs Blood 0.0.22:
+Both need Blood 0.0.23. The terminal version:
 
 ```sh
 blood build repl.main -o blood-repl
 ```
 
-The browser version needs Blood 0.0.23, Node 24 and [Vite+](https://viteplus.dev). It compiles Blood's compiler, which
+The browser version also needs Node 24 and [Vite+](https://viteplus.dev). It compiles Blood's compiler, which
 takes a few minutes and about 6 GB of memory. The compiler alone, for your own page, is [blood-wasm](blood-wasm):
 
 ```sh

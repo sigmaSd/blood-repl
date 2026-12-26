@@ -98,7 +98,7 @@ priv fn blood(root: str, env: [str], lane: Lane, source: str, args: [str]) -> st
 }
 
 /// Kills the tests that an interrupted `blood` leaves running: every program started from `root`.
-/// Blood 0.0.22 doesn't stop them itself, and one in a loop would keep a core busy for good.
+/// Blood 0.0.23 doesn't stop them itself, and one in a loop would keep a core busy for good.
 priv fn stop_strays(root: str) needs { std.sys.Fs, std.sys.Process } {
     for e in std.sys.Fs.list("/proc") ?? [] {
         let .Some(pid) = (try std.num.parse_u64(e.name)).ok() else { continue }
