@@ -68,7 +68,7 @@ module, text, ready = scratch / "repl.wasm", scratch / "library.txt", scratch / 
 module.write_bytes(wasm)
 text.write_bytes(library)
 subprocess.run(["node", here / "tools/pack.ts", module, text, ready], check=True)
-PART = 20_000_000  # Cloudflare refuses files over 25 MiB
+PART = 10_000_000  # Cloudflare refuses files over 25 MiB, and its cache never kept those of 17 MB and more
 manifest = {}
 for name, raw in ("wasm", wasm), ("std", ready.read_bytes()):
     packed = gzip.compress(raw, 9, mtime=0)

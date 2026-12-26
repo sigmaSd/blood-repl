@@ -27,7 +27,7 @@ export type FromWorker =
   | { is: "reply"; reply: Reply; memory: number }
   | { is: "broken"; why: string };
 
-/** public/data/manifest.json, written by build.sh: each part is one gzip stream, cut into files. */
+/** public/data/manifest.json, written by build.sh and built into the page: each part is one gzip stream, cut into files. */
 export interface Manifest {
   wasm: Part;
   std: Part;

@@ -1,5 +1,6 @@
 // The page: a transcript, an input, and a worker (worker.ts) that holds the compiler.
 
+import { OUTDATED } from "../src/download.ts";
 import { type FromWorker, INPUT_MAX, mailbox, MAILBOX_BYTES } from "../src/messages.ts";
 import { type Answer, type Entry, live, markdown, matters, pack, unpack } from "../src/session.ts";
 import { FILM, length } from "../src/film.ts";
@@ -302,7 +303,8 @@ function start() {
         broken(data.why);
     }
   };
-  worker.onerror = (e) => broken(e.message);
+  // With no message, the worker's own file didn't load.
+  worker.onerror = (e) => broken(e.message || OUTDATED);
   worker.postMessage(shared);
 }
 

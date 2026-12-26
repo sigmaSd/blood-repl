@@ -1,7 +1,8 @@
 // Holds the compiler. `blood_web_serve` never returns: it blocks in here until the page has an input.
 
 import { connect, SAID } from "../src/compiler.ts";
-import { type FromWorker, type Manifest, mailbox, type Part, type Reply } from "../src/messages.ts";
+import { fetched } from "../src/download.ts";
+import { type FromWorker, mailbox, type Part, type Reply } from "../src/messages.ts";
 
 const say = (m: FromWorker) => postMessage(m);
 
@@ -12,12 +13,6 @@ onmessage = async ({ data }: MessageEvent<SharedArrayBuffer>) => {
     say({ is: "broken", why: e instanceof Error ? e.message : String(e) });
   }
 };
-
-async function fetched(path: string): Promise<Response> {
-  const res = await fetch(path);
-  if (!res.ok) throw new Error(`Couldn't download ${path}: ${res.status}`);
-  return res;
-}
 
 /** Downloads a part's files side by side and answers their unzipped content, as it arrives. */
 async function download(part: Part, count: (bytes: number) => void): Promise<Response> {
@@ -45,7 +40,8 @@ async function download(part: Part, count: (bytes: number) => void): Promise<Res
 
 async function run(shared: SharedArrayBuffer) {
   const { length, input } = mailbox(shared);
-  const { wasm, std } = (await (await fetched("/data/manifest.json")).json()) as Manifest;
+  if (!__MANIFEST__) throw new Error("This page was built without the compiler: run build.sh");
+  const { wasm, std } = __MANIFEST__;
   const mb = (n: number) => (n / 1e6).toFixed(1);
   let got = 0;
   const count = (bytes: number) => {
