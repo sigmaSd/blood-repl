@@ -49,6 +49,12 @@ test "diagnostics point into what was typed" {
     assert repl.explain(d, "fn f() {\n    x\n}", 11) == "type_mismatch: expected `bool`, found `u64`\n      x\n      ^\nhint: compare it"
 }
 
+test "a name that is taken says by what" {
+    let d = "[load] rejected duplicate_definition: session.double (first declared at main.blood:3:1, duplicate at main.blood:5:1) (main.blood) at main.blood:5:1\n --> main.blood:5:1\n at main.blood:3:1: first declared here"
+    let source = "namespace session\n\nfn double(x: u64) -> u64 { x * 2 }\n\ntest \"double\" { assert double(2) == 4 }\n"
+    assert repl.explain(d, source, 1) == "duplicate_definition: double is already defined\n  test \"double\" { assert double(2) == 4 }\n  ^\nfirst defined here:\n  fn double(x: u64) -> u64 { x * 2 }"
+}
+
 test "a mistake inside a definition is marked on its own line" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = std.test.TempDir.with_prefix("repl")?
@@ -61,6 +67,8 @@ test "a mistake inside a definition is marked on its own line" {
             assert def is .Refused(why) && why.contains("\n      one() + nope()\n              ^")
             let tested = repl.evaluate(mut s, "test \"t\" {\n    assert one() == 1\n    nope()\n}")?
             assert tested is .Refused(why) && why.contains("\n      nope()\n      ^")
+            let taken = repl.evaluate(mut s, "test \"one\" { assert one() == 1 }")?
+            assert taken is .Refused(why) && why.starts_with("duplicate_definition: one is already defined\n") && why.ends_with("\n  fn one() -> u64 { 1 }")
             assert repl.evaluate(mut s, "[1u64, 2]")? == .Value { printed: "", text: "[1, 2]", type_name: "[u64; 2]" }
         }
     }

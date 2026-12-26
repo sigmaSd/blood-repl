@@ -119,29 +119,43 @@ pub fn reason(detail: str) -> str {
     detail.trim()
 }
 
+/// The line of `input` that a place such as `12:5` is on, and its column.
+priv fn line_at(place: str, input: str, first_line: u64) -> Option<(str, u64)> {
+    let parts = place.split(":")
+    if parts.len() < 2 { return .None }
+    let line = std.num.parse_u64(parts[0]) ?? 0
+    let typed = input.lines()
+    if line < first_line || line - first_line >= typed.len() { return .None }
+    .Some((typed[line - first_line].clone(), std.num.parse_u64(parts[1]) ?? 1))
+}
+
+/// How the compiler starts to say where a name was already defined.
+priv const FIRST: str = " (first declared at main.blood:"
+
 /// A compiler diagnostic, pointing into what was typed instead of the generated program.
 pub fn explain(diagnostic: str, input: str, first_line: u64) -> str {
     let head = diagnostic.lines().get_cloned(0) ?? ""
     let message = head.clone()
     if (try head.find("rejected ")).ok() is .Some(at) { message = head[at + "rejected ".len()..].clone() }
     if message.starts_with("[") { message = after(message, "] ") }
+    let first = ""
+    if (try message.find(FIRST)).ok() is .Some(at) {
+        first = before(message[at + FIRST.len()..], ",")
+        let named = before(message, FIRST)
+        message = "${named.replace("session.", "")} is already defined"
+    }
     let cut = message.len()
     let ends: [str; 4] = [" (session.", " (session:", " (main.blood)", " at main.blood:"]
     for end in ends {
         if (try message.find(end)).ok() is .Some(at) { cut = std.num.min(cut, at) }
     }
     let out = message[..cut].clone()
-    let place = before(after(head, "main.blood:"), " ").split(":")
-    if place.len() >= 2 {
-        let line = std.num.parse_u64(place[0]) ?? 0
-        let col = std.num.parse_u64(place[1]) ?? 1
-        let typed = input.lines()
-        if line >= first_line && line - first_line < typed.len() {
-            out.push("\n  ${typed[line - first_line]}\n  ")
-            for _ in 1..col { out.push(" ") }
-            out.push("^")
-        }
+    if line_at(before(after(head, "main.blood:"), " "), input, first_line) is .Some((typed, col)) {
+        out.push("\n  $typed\n  ")
+        for _ in 1..col { out.push(" ") }
+        out.push("^")
     }
+    if line_at(first, input, first_line) is .Some((typed, _)) { out.push("\nfirst defined here:\n  $typed") }
     for l in diagnostic.lines() {
         if l.trim().starts_with("hint: ") { out.push("\n${l.trim()}") }
     }
