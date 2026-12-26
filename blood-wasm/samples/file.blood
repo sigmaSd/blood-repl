@@ -1,0 +1,7 @@
+namespace session
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let t = try { std.sys.Fs.read_text("a.txt")? } catch { _ => "none" }
+    std.sys.Stdio.eprintln(t)
+    0
+}

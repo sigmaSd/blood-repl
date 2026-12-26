@@ -1,7 +1,7 @@
-// The page: a transcript, an input, and a worker (worker.ts) that holds the compiler.
+// The page: a transcript, an input, and the compiler (../../blood-wasm), which runs in a worker.
 
-import { OUTDATED, PAUSES } from "../src/download.ts";
-import { type FromWorker, INPUT_MAX, mailbox, MAILBOX_BYTES } from "../src/messages.ts";
+import { type Blood, start as startCompiler } from "../../blood-wasm/src/client.ts";
+import type { Progress } from "../../blood-wasm/src/types.ts";
 import { type Answer, type Entry, live, markdown, matters, pack, unpack } from "../src/session.ts";
 import { FILM, length } from "../src/film.ts";
 import { completion, quoted, tokens, unfinished } from "../src/text.ts";
@@ -14,9 +14,6 @@ const log = $("log"),
   input = $<HTMLTextAreaElement>("input"),
   paint = $("paint"),
   state = $("state");
-
-/** The version of Blood in ui/public/data/. */
-const BLOOD = "0.0.23";
 
 /** The example buttons: inputs, cut at `---`. */
 const TRIES: Record<string, string> = {
@@ -155,12 +152,12 @@ async function open() {
   }
   const shared = await unpack(opened);
   if (!shared) return wrong("error", "this link is damaged or cut short, so there is nothing to open");
-  if (shared.blood !== BLOOD)
+  if (shared.blood !== __BLOOD__)
     show(
       el(
         "pre",
         "note",
-        `Written with Blood ${shared.blood}. This page has ${BLOOD}, so it may answer differently.`,
+        `Written with Blood ${shared.blood}. This page has ${__BLOOD__}, so it may answer differently.`,
       ),
     );
   run(shared.inputs);
@@ -168,7 +165,7 @@ async function open() {
 
 async function link(): Promise<string> {
   const inputs = session.map((e) => e.src);
-  return `${location.origin}/#${await pack({ blood: BLOOD, inputs })}`;
+  return `${location.origin}/#${await pack({ blood: __BLOOD__, inputs })}`;
 }
 
 /** Copies what `make` answers. Safari only allows it when the copying starts during the click. */
@@ -196,7 +193,7 @@ $("share").onclick = () =>
   );
 $("copy").onclick = () =>
   copy(
-    async () => markdown(session, await link(), BLOOD),
+    async () => markdown(session, await link(), __BLOOD__),
     () => "Copied as Markdown",
   );
 
@@ -241,11 +238,11 @@ $("clear").onclick = () => {
   undo.focus();
 };
 
-// ---- the worker ----
+// ---- the compiler ----
 
-let worker: Worker, box: ReturnType<typeof mailbox>;
+let blood: Blood | undefined;
 let phase: "starting" | "ready" | "failed" = "starting";
-/** What the worker was last said to be doing while it starts, and when it began this or the current input. */
+/** What it is doing while it starts, and when it began this or the current input. */
 let doing = "Starting",
   since = performance.now();
 let names: string[] = [];
@@ -265,8 +262,7 @@ let memory = 0;
 const MEMORY_MAX = 700e6;
 /** Whether an `:undo` in this compiler could bring back what Clear removed. */
 let remembers = false;
-/** How many times in a row the worker's file didn't load. */
-let unloaded = 0;
+const OUTDATED = "This page may be older than the site. Reload it to get the current version.";
 
 // A slow phone can take a while, so show that it's still going.
 setInterval(() => {
@@ -281,61 +277,44 @@ function start() {
   remembers = false;
   since = performance.now();
   state.textContent = doing = "Starting";
-  const shared = new SharedArrayBuffer(MAILBOX_BYTES);
-  box = mailbox(shared);
-  worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
-  worker.onmessage = ({ data }: MessageEvent<FromWorker>) => {
-    switch (data.is) {
-      case "progress":
-        state.textContent = doing = data.text;
-        break;
-      case "ready":
-        phase = "ready";
-        unloaded = 0;
-        next();
-        break;
-      case "reply":
-        ({ names } = data.reply);
-        ({ memory } = data);
-        if (busy && !busy.again) settle(busy.entry, data.reply);
-        busy = undefined;
-        keep();
-        next(performance.now() - since);
-        break;
-      case "broken":
-        broken(data.why);
-    }
+  if (!__DATA__) return failed("This page was built without the compiler: run build.sh");
+  const mb = (bytes: number) => (bytes / 1e6).toFixed(1);
+  const progress = ({ loaded, total }: Progress) => {
+    doing =
+      loaded < total ? `Downloading the compiler, ${mb(loaded)} of ${mb(total)} MB` : "Starting the compiler";
+    state.textContent = doing;
   };
-  // With no message, the worker's own file didn't load, which can happen for a moment after the site is updated.
-  worker.onerror = (e) => {
-    const pause = PAUSES[unloaded++];
-    if (e.message || pause === undefined) return broken(e.message || OUTDATED);
-    const failed = worker;
-    setTimeout(() => failed === worker && start(), pause);
-  };
-  worker.postMessage(shared);
+  startCompiler(__DATA__, progress).then(
+    (started) => {
+      blood = started;
+      phase = "ready";
+      next();
+    },
+    (e: Error) => failed(e.message.startsWith("Couldn't download") ? `${e.message}\n${OUTDATED}` : e.message),
+  );
+}
+
+function failed(why: string) {
+  phase = "failed";
+  state.textContent = "The compiler couldn't start";
+  wrong("error", why);
 }
 
 /** Puts a new compiler in the place of this one, with the session. */
 function renew() {
-  worker.onmessage = null;
-  worker.terminate();
+  blood?.close();
+  blood = undefined;
   busy = undefined;
   queue.length = 0;
   restore();
   start();
 }
 
+/** The compiler crashed. */
 function broken(why: string) {
-  worker.terminate();
+  blood = undefined;
   const during = busy;
   busy = undefined;
-  if (phase !== "ready") {
-    phase = "failed";
-    state.textContent = "The compiler couldn't start";
-    wrong("error", why);
-    return;
-  }
   console.error(why);
   // A crash while restoring would come back each time, so that one starts from nothing.
   const lost = during?.again;
@@ -351,7 +330,7 @@ function broken(why: string) {
 
 /** Runs the next input in the queue, if the compiler is free. `took` is how long the last one ran, in ms. */
 function next(took?: number) {
-  if (phase !== "ready" || busy) return;
+  if (!blood || busy) return;
   const job = queue.shift();
   if (!job) {
     const time =
@@ -359,11 +338,6 @@ function next(took?: number) {
     state.textContent = restoring ? "Ready, with your session" : time ? `Ready, that took ${time}` : "Ready";
     restoring = 0;
     return;
-  }
-  const bytes = new TextEncoder().encode(job.entry.src);
-  if (bytes.length > INPUT_MAX) {
-    settle(job.entry, { kind: "error", printed: "", text: "that input is too long", type_name: "" });
-    return next();
   }
   busy = job;
   const left = queue.filter((other) => other.again).length;
@@ -374,9 +348,19 @@ function next(took?: number) {
     restoring = 0;
   }
   since = performance.now();
-  box.input.set(bytes);
-  Atomics.store(box.length, 0, bytes.length);
-  Atomics.notify(box.length, 0);
+  const asked = blood;
+  asked.evaluate(job.entry.src).then(
+    (reply) => {
+      if (asked !== blood) return;
+      ({ names } = reply);
+      ({ memory } = asked);
+      if (!job.again) settle(job.entry, reply);
+      busy = undefined;
+      keep();
+      next(performance.now() - since);
+    },
+    (e: Error) => asked === blood && broken(e.message),
+  );
 }
 
 function run(inputs: string[]) {
@@ -481,7 +465,7 @@ for (const [name, text] of Object.entries(TRIES)) {
 }
 
 $("version").textContent = __APP_VERSION__;
-$("blood").textContent = BLOOD;
+$("blood").textContent = __BLOOD__;
 // The same page with another link after `#` doesn't load again by itself.
 onhashchange = () => location.reload();
 repaint();
@@ -493,8 +477,4 @@ show(
   ),
 );
 await open();
-if (self.crossOriginIsolated) start();
-else {
-  phase = "failed";
-  state.textContent = "This browser is too old to run the compiler, or something is blocking shared memory";
-}
+start();

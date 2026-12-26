@@ -1,0 +1,6 @@
+namespace session
+
+fn a() -> u64 { 1 }
+fn a() -> u64 { 2 }
+
+fn main() -> u64 { a() }

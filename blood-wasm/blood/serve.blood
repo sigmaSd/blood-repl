@@ -1,13 +1,13 @@
 /// The Blood compiler and this REPL behind a web page.
 namespace replweb;
 
-/// The page's side: bytes in, bytes out. `wait` blocks until there is a message.
+/// The page's side: bytes in, bytes out.
 priv extern service Page {
-    /// Waits for the next message and answers its length.
+    /// The length of the message this call is about.
     fn wait() -> u32 = "web_wait"
     /// Copies the message into `into`.
     fn take(mut into: [u8]) = "web_take"
-    /// Sends an answer: 0 a `Reply`, 1 the library was refused, 3 ready or packed.
+    /// Sends an answer: 0 JSON, 1 why it was refused, 3 packed.
     fn give(kind: u32, text: [u8]) = "web_give"
 }
 
@@ -19,7 +19,7 @@ priv fn next_bytes() -> Vec<u8> needs { Page } {
 
 /// Run once, at build time. The message is the standard library, as `path\u{1}text\u{2}` repeated; a
 /// part with no path is a program to try, so that a visitor's first ones are quick. The answer is what
-/// `blood_web_serve` starts from.
+/// `blood_web_open` starts from.
 @export("blood_web_pack")
 pub fn pack() -> u32 {
     provide { Page, std.sim.SimDisk } {
@@ -44,25 +44,6 @@ pub fn pack() -> u32 {
     }
 }
 
-/// Runs for as long as the page does. The first message is what `blood_web_pack` made; every later
-/// one is an input. An empty one ends it.
-@export("blood_web_serve")
-pub fn serve() -> u32 {
-    provide { Page, std.sim.SimDisk } {
-        provide { std.sys.SimFs, std.sys.Process.Test } {
-            let l = blood.web.restore(next_bytes()) catch { blood.web.Refusal { text } => { Page.give(1, std.bytes.of_str(text)); return 1 } }
-            let compiler = std.hot.box_new(move l)
-            let s = repl.Session.new()
-            Page.give(3, std.bytes.of_str(""))
-            loop {
-                let src = std.text.from_utf8_lossy(next_bytes().view_of())
-                if src == "" { return 0 }
-                Page.give(0, std.bytes.of_str(blood.web.respond(compiler, mut s, src)))
-            }
-        }
-    }
-}
-
 /// What one page holds between calls: boxes with its disk, its compiler and its REPL session.
 priv struct Held { disk: u64, compiler: u64, session: u64 }
 
@@ -74,7 +55,6 @@ priv struct File { path: str, text: str }
 priv struct Ask { input: Option<str> = .None, check: Option<Vec<File>> = .None }
 
 /// Starts from what `blood_web_pack` made, and answers what `blood_web_call` takes, or 0 when it was refused.
-/// Unlike `blood_web_serve` it returns, so a page needs no shared memory to talk to it.
 @export("blood_web_open")
 pub fn open() -> u64 {
     let disk = blood.web.new_disk()

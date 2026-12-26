@@ -1,0 +1,5 @@
+namespace session
+
+fn main() -> u64 { 1 }
+
+test "bad" { assert 1u64 + "x" == 2 }

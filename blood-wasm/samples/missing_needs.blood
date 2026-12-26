@@ -1,0 +1,8 @@
+namespace session
+
+fn say(n: u64) { std.sys.Stdio.eprintln("hi") }
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    say(1)
+    0
+}

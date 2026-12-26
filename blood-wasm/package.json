@@ -1,0 +1,56 @@
+{
+  "name": "@sigmasd/blood-wasm",
+  "version": "0.0.23",
+  "description": "The Blood compiler as WebAssembly: check and run Blood programs in a web page",
+  "keywords": [
+    "blood",
+    "compiler",
+    "playground",
+    "wasm",
+    "webassembly"
+  ],
+  "homepage": "https://github.com/sigmaSd/blood-repl/tree/main/blood-wasm",
+  "bugs": "https://github.com/sigmaSd/blood-repl/issues",
+  "license": "MIT",
+  "author": "sigmaSd",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sigmaSd/blood-repl.git",
+    "directory": "blood-wasm"
+  },
+  "files": [
+    "blood-licenses",
+    "data",
+    "dist"
+  ],
+  "type": "module",
+  "sideEffects": [
+    "./dist/worker.js"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./direct": {
+      "types": "./dist/direct.d.ts",
+      "default": "./dist/direct.js"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && node tools/finish.ts",
+    "compare": "node tools/compare.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "typescript": "^7.1.2",
+    "vite-plus": "catalog:"
+  },
+  "engines": {
+    "node": ">=24.11"
+  },
+  "packageManager": "pnpm@12.11.2"
+}

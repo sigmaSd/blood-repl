@@ -1,0 +1,10 @@
+namespace session
+
+linear struct Door { id: u64 }
+
+fn open() -> Door { Door { id: 1 } }
+
+fn main() -> u64 {
+    let d = open()
+    d.id
+}

@@ -1,0 +1,12 @@
+namespace session
+
+service Greeter { fn hello(name: str) -> str; }
+
+layer Polite: Greeter { fn hello(name: str) -> str { "Dear $name" } }
+
+fn greet() -> str needs { Greeter } { Greeter.hello("a") }
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { Polite } { std.sys.Stdio.eprintln(greet()) }
+    0
+}

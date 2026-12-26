@@ -1,7 +1,7 @@
 // A session as the page keeps it: what was typed, with what was answered. This is what a reload brings back, a
 // shared link holds and Copy writes out. Pure, so tests/session.test.ts runs it without a browser.
 
-import type { Reply } from "./messages.ts";
+import type { Reply } from "../../blood-wasm/src/types.ts";
 import { FILM, length } from "./film.ts";
 import { quoted } from "./text.ts";
 

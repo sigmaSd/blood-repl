@@ -1,0 +1,7 @@
+namespace session
+
+fn read() -> str {
+    std.sys.Fs.read_text("/a")?
+}
+
+fn main() -> str { read() }

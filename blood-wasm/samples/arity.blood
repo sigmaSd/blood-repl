@@ -1,0 +1,5 @@
+namespace session
+
+fn add(a: u64, b: u64) -> u64 { a + b }
+
+fn main() -> u64 { add(1) + add(1, 2, 3) }

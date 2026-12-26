@@ -1,0 +1,6 @@
+namespace session
+
+fn main() -> str {
+    missing(1)
+    nope
+}

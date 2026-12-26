@@ -1,0 +1,9 @@
+namespace session
+
+enum Shape { Circle(f64), Square(f64) }
+
+fn area(s: Shape) -> f64 {
+    match s { .Circle(r) => r }
+}
+
+fn main() -> f64 { area(.Square(2.0)) }

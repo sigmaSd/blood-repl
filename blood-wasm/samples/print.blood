@@ -1,0 +1,6 @@
+namespace session
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("hi")
+    0
+}

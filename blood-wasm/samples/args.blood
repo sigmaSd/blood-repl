@@ -1,0 +1,15 @@
+namespace session
+
+struct Item { name: str, price: u64 }
+
+fn total(items: Vec<Item>) -> u64 {
+    let t = 0u64
+    for i in items { t += i.price }
+    t
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let items = [Item { name: "pen", price: 3 }, Item { name: "book", price: 12 }]
+    std.sys.Stdio.eprintln("total ${total(items)}")
+    0
+}

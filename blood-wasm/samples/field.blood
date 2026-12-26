@@ -1,0 +1,8 @@
+namespace session
+
+struct P { x: u64 }
+
+fn main() -> u64 {
+    let p = P { x: 1, z: 2 }
+    p.y
+}

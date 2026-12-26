@@ -1,8 +1,11 @@
 /blood-repl
 /.blood/
-/web/blood-src/
-/web/repl.wasm
+blood-src/
+/blood-wasm/compiler.wasm
+/blood-wasm/data/
+/blood-wasm/blood-licenses/
 /web/ui/public/data/
+/web/data.json
 node_modules/
 dist/
 .wrangler/

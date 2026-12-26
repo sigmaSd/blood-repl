@@ -1,0 +1,8 @@
+namespace session
+
+struct Inner { f: |u64| -> u64 }
+
+@derive(std.Json, Show)
+struct Outer { i: Inner }
+
+fn main() -> u64 { 1 }

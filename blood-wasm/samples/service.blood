@@ -1,0 +1,7 @@
+namespace session
+
+service Greeter { fn hello(name: str) -> str; }
+
+fn greet() -> str { Greeter.hello("a") }
+
+fn main() -> str { greet() }

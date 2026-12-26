@@ -3,5 +3,6 @@
 /** package.json's version (vite.config.ts). */
 declare const __APP_VERSION__: string;
 
-/** The compiler's files, from build.sh, or null before it ran (vite.config.ts). */
-declare const __MANIFEST__: import("../src/messages.ts").Manifest | null;
+/** The version of Blood, and where the compiler's files are, or null before build.sh ran (vite.config.ts). */
+declare const __BLOOD__: string;
+declare const __DATA__: import("../../blood-wasm/src/types.ts").Data | null;

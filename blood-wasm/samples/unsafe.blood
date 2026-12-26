@@ -1,0 +1,5 @@
+namespace session
+
+fn peek(p: u64) -> u8 { std.mem.load<u8>(p) }
+
+fn main() -> u8 { peek(0) }

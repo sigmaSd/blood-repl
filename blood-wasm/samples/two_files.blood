@@ -1,0 +1,8 @@
+namespace session
+
+fn main() -> u64 { helper("x") }
+
+--- src/helper.blood
+namespace session
+
+fn helper(n: u64) -> u64 { n + "y" }

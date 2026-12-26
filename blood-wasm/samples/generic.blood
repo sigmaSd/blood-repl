@@ -1,0 +1,7 @@
+namespace session
+
+fn biggest<T: std.Ord>(a: T, b: T) -> T { if a > b { a } else { b } }
+
+struct S { x: u64 }
+
+fn main() -> u64 { biggest(S { x: 1 }, S { x: 2 }).x }

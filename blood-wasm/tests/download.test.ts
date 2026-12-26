@@ -20,8 +20,8 @@ test("download: a file that is missing for a moment is fetched again, past the b
   expect(asked).toEqual([{}, { cache: "reload" }, { cache: "reload" }]);
 });
 
-test("download: a file that stays missing says to reload the page", async () => {
+test("download: a file that stays missing is given up", async () => {
   const { get, asked } = answers(404, 404, 404);
-  await expect(fetched("/a", get, [0, 0])).rejects.toThrow(/Reload it/);
+  await expect(fetched("/a", get, [0, 0])).rejects.toThrow(/error 404/);
   expect(asked.length).toBe(3);
 });

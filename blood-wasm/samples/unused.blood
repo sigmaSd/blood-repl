@@ -1,0 +1,7 @@
+namespace session
+
+fn main() -> u64 {
+    let unused = 3u64
+    return 1
+    2
+}

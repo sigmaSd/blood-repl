@@ -1,0 +1,12 @@
+namespace session
+
+fn half(x: u64) -> u64 { x / 2 }
+
+fn first() -> str {
+    let a = half("no")
+    "$a"
+}
+
+fn other() -> bool { 3 }
+
+fn main() -> str { first() }

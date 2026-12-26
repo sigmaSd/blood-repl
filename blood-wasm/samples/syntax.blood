@@ -1,0 +1,4 @@
+namespace session
+
+fn main() -> str {
+    let = 3

@@ -1,0 +1,16 @@
+namespace session
+
+fn f0() -> bool { 0 }
+fn f1() -> bool { 1 }
+fn f2() -> bool { 2 }
+fn f3() -> bool { 3 }
+fn f4() -> bool { 4 }
+fn f5() -> bool { 5 }
+fn f6() -> bool { 6 }
+fn f7() -> bool { 7 }
+fn f8() -> bool { 8 }
+fn f9() -> bool { 9 }
+fn f10() -> bool { 10 }
+fn f11() -> bool { 11 }
+
+fn main() -> u64 { 1 }
