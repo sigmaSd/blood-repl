@@ -1,0 +1,122 @@
+# Publishes @sigmasd/blood-wasm for each new release of Blood, once it builds and reports what the real `blood check` does.
+# Otherwise it opens an issue, since blood-wasm/blood/ then needs changes. Started by hand, it only builds.
+# npm trusts this file by name (npmjs.com, the package's settings, Trusted Publisher), so there is no token to keep.
+name: blood-wasm
+
+on:
+  schedule:
+    - cron: "17 */2 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version of Blood, such as 0.0.23 (the latest when empty)
+
+permissions: {}
+concurrency: blood-wasm
+
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    permissions:
+      issues: read
+    outputs:
+      version: ${{ steps.look.outputs.version }}
+      build: ${{ steps.look.outputs.build }}
+    steps:
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASKED: ${{ inputs.version }}
+        run: |
+          version=${ASKED:-$(gh release view -R anomalyco/blood --json tagName -q .tagName)}
+          version=${version#v}
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Not a version: $version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          on_npm() { curl -s --retry 3 -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/$1"; }
+          build=false
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            build=true
+          # The first version is published by hand, and a version that failed waits until its issue is closed.
+          elif [ "$(on_npm @sigmasd/blood-wasm)" = 200 ] && [ "$(on_npm "@sigmasd/blood-wasm/$version")" = 404 ]; then
+            failed=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --limit 100 --json title \
+              -q "map(select(.title == \"blood-wasm fails with Blood $version\")) | length")
+            [ "$failed" != 0 ] || build=true
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "Blood $version, build: $build" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: look
+    if: needs.look.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.look.outputs.version }}
+    defaults:
+      run:
+        working-directory: blood-wasm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: voidzero-dev/setup-vp@f73b5bad028718b08aaee25279c97aecd73644b3 # v1.23.2
+        with:
+          working-directory: blood-wasm
+          node-version: "24"
+          run-install: false
+      - name: Install Blood
+        working-directory: ${{ runner.temp }}
+        run: |
+          from=https://github.com/anomalyco/blood/releases/download/v$VERSION
+          archive=blood-$VERSION-linux-x86_64.tar.gz
+          curl -fsSL --retry 3 -O "$from/$archive" -O "$from/SHA256SUMS.txt"
+          grep -F "  $archive" SHA256SUMS.txt | sha256sum -c -
+          mkdir blood
+          tar xzf "$archive" -C blood
+          echo "$(dirname "$(find "$PWD/blood" -name blood -type f -perm -u+x | head -1)")" >> "$GITHUB_PATH"
+      - run: blood --version
+      - run: npm version "$VERSION" --no-git-tag-version --allow-same-version
+      - run: vp install --frozen-lockfile
+      - run: ./build.sh
+      - run: vp test
+      - run: node tools/compare.ts 300
+      - run: npm pack
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: blood-wasm/sigmasd-blood-wasm-*.tgz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # how npm knows this workflow
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+      - run: npm publish ./sigmasd-blood-wasm-*.tgz
+
+  failed:
+    needs: [look, build, publish]
+    if: failure() && github.event_name == 'schedule' && needs.look.outputs.version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.look.outputs.version }}
+        run: |
+          gh issue create -R "$GITHUB_REPOSITORY" --title "blood-wasm fails with Blood $VERSION" --body \
+            "The log: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+
+          Closing this issue lets the workflow try that version again."
